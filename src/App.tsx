@@ -1,21 +1,29 @@
-import { useEffect, useReducer, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import { GAME_NAME, PITCH, TAGLINE, TODAY_LINE } from './brand';
-import { animationPlan, counterAt, isMissKind, FLIGHT_MS, type AnimKind } from './game/anim';
-import { SAMPLE_NOTE, percentile, revealFor, tallyText } from './game/display';
+import { animationPlan, type AnimKind } from './game/anim';
+import { SAMPLE_NOTE, kickerText, percentile, resultNote, revealCopy, statusItems, tallyText, type StatusId } from './game/display';
 import {
   EMPTY_ANSWER_MESSAGE,
-  clubLabel,
-  currentClub,
   currentQuestion,
   initialState,
   isOver,
   lieStatus,
   submitAnswer,
   type GameState,
-  type ShotResult,
 } from './game/engine';
 import { HOLE, scoreFor } from './game/rules';
-import { HoleMap, HolePreview } from './ui/HoleMap';
+import { HazardLegend, HoleMap, HolePreview } from './ui/HoleMap';
+import { HEADER_MIN, HOLE_END_REVEAL_GAP, mapLayout, type MapLayout } from './ui/layout';
 
 type Phase = 'idle' | 'flying' | 'landed';
 
@@ -32,7 +40,9 @@ interface UiState {
   input: string;
   /** True after an empty submit, until the next non-empty submit (§5). */
   emptyError: boolean;
-  /** Bumped when focus should be re-applied (start, landing, reset). */
+  /** The reveal is up from landing until typing, Escape, Close or the next submit (§7.5). */
+  revealOpen: boolean;
+  /** Bumped when focus should be re-applied (start, landing, dismissal, reset). */
   focusTick: number;
 }
 
@@ -41,11 +51,12 @@ type Action =
   | { type: 'input'; value: string }
   | { type: 'submit'; motionOn: boolean }
   | { type: 'land'; flightId: number }
+  | { type: 'dismiss' }
   | { type: 'reset' };
 
 function fresh(screen: UiState['screen'], focusTick: number, flightId = 0): UiState {
   const game = initialState();
-  return { screen, game, shown: game, phase: 'idle', flightId, input: '', emptyError: false, focusTick };
+  return { screen, game, shown: game, phase: 'idle', flightId, input: '', emptyError: false, revealOpen: false, focusTick };
 }
 
 function reducer(ui: UiState, action: Action): UiState {
@@ -55,22 +66,28 @@ function reducer(ui: UiState, action: Action): UiState {
     case 'reset':
       return fresh('play', ui.focusTick + 1, ui.flightId + 1);
     case 'input':
-      return ui.phase === 'flying' ? ui : { ...ui, input: action.value };
+      if (ui.phase === 'flying') return ui;
+      return { ...ui, input: action.value, revealOpen: false };
+    case 'dismiss':
+      return ui.revealOpen ? { ...ui, revealOpen: false, focusTick: ui.focusTick + 1 } : ui;
     case 'submit': {
       if (ui.phase === 'flying') return ui; // input lock (§8.1)
       const r = submitAnswer(ui.game, ui.input);
       if (!r.ok) return r.reason === 'empty' ? { ...ui, emptyError: true } : ui;
       const plan = animationPlan(r.state.lastShot!.event, action.motionOn);
-      const base = { ...ui, game: r.state, emptyError: false, animKind: plan.kind, flightId: ui.flightId + 1 };
-      if (plan.landMs === 0) {
-        return { ...base, shown: r.state, phase: 'landed', input: '', focusTick: ui.focusTick + 1 };
-      }
+      const base = { ...ui, game: r.state, emptyError: false, animKind: plan.kind, flightId: ui.flightId + 1, revealOpen: false };
+      if (plan.landMs === 0) return land(base);
       return { ...base, phase: 'flying' };
     }
     case 'land':
       if (ui.phase !== 'flying' || action.flightId !== ui.flightId) return ui;
-      return { ...ui, shown: ui.game, phase: 'landed', input: '', focusTick: ui.focusTick + 1 };
+      return land(ui);
   }
+}
+
+/** The landing render (§8.1 step 3): everything switches to the judged state at once. */
+function land(ui: UiState): UiState {
+  return { ...ui, shown: ui.game, phase: 'landed', input: '', revealOpen: true, focusTick: ui.focusTick + 1 };
 }
 
 function prefersReducedMotion(): boolean {
@@ -107,13 +124,20 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [ui.phase, ui.flightId, ui.game.lastShot]);
 
+  function toggleMotion() {
+    const next = !motionOn;
+    setMotionOn(next);
+    // Turning motion off mid-flight lands at once with the final values (§8.2).
+    if (!next && ui.phase === 'flying') dispatch({ type: 'land', flightId: ui.flightId });
+  }
+
   const motionToggle = (
     <button
       type="button"
       className="motion-toggle"
       data-testid="motion-toggle"
       aria-pressed={motionOn ? 'true' : 'false'}
-      onClick={() => setMotionOn((m) => !m)}
+      onClick={toggleMotion}
     >
       Motion: {motionOn ? 'On' : 'Off'}
     </button>
@@ -142,11 +166,9 @@ function StartScreen({ onTeeOff }: { onTeeOff: () => void }) {
           {TODAY_LINE}
         </p>
       </header>
-      <div className="start-art">
-        <HolePreview />
-      </div>
-      <section className="sheet" aria-label="Start">
-        <button type="button" className="cta" data-testid="tee-off" ref={teeRef} onClick={onTeeOff}>
+      <HolePreview />
+      <section className="sheet start-sheet" data-testid="start-sheet" aria-label="Start">
+        <button type="button" className="cta tee-off" data-testid="tee-off" ref={teeRef} onClick={onTeeOff}>
           Tee off
         </button>
         <details className="how" data-testid="how-it-works">
@@ -169,6 +191,27 @@ function StartScreen({ onTeeOff }: { onTeeOff: () => void }) {
   );
 }
 
+/** Size of the play screen (the map's viewport), re-measured on resize. */
+function useScreenSize(ref: RefObject<HTMLElement | null>): { W: number; H: number } {
+  const [size, setSize] = useState(() => ({
+    W: Math.min(typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 390, 480),
+    H: typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 844,
+  }));
+  useLayoutEffect(() => {
+    const measure = () => {
+      const el = ref.current;
+      if (!el || el.clientWidth === 0 || el.clientHeight === 0) return;
+      const W = el.clientWidth;
+      const H = el.clientHeight;
+      setSize((s) => (s.W === W && s.H === H ? s : { W, H }));
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [ref]);
+  return size;
+}
+
 interface PlayProps {
   ui: UiState;
   dispatch: (a: Action) => void;
@@ -176,22 +219,45 @@ interface PlayProps {
   motionToggle: ReactNode;
 }
 
+const DATA_ATTR: Record<StatusId, string> = {
+  'distance-to-pin': 'data-yards',
+  lie: 'data-lie',
+  club: 'data-club',
+  'stroke-count': 'data-strokes',
+  'penalty-count': 'data-penalties',
+};
+
 function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
+  const screenRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const againRef = useRef<HTMLButtonElement>(null);
+  const { W, H } = useScreenSize(screenRef);
+  const L = useMemo(() => mapLayout(W, H), [W, H]);
+
   const { shown, phase } = ui;
   const flying = phase === 'flying';
   const over = isOver(shown);
   const current = currentQuestion(shown);
   const t = useFlightClock(flying && motionOn, ui.flightId);
   const flyingShot = flying ? ui.game.lastShot : null;
-  const lie = lieStatus(shown);
+  const stale = flying ? ' is-stale' : '';
 
-  // Focus (§7.7): the input after Tee off, every landing and Play again; Play again at hole end.
+  // Focus (§7.7): the input after Tee off, every landing, dismissal and Play again; Play again at hole end.
   useEffect(() => {
     if (isOver(ui.shown)) againRef.current?.focus();
     else inputRef.current?.focus();
   }, [ui.focusTick, ui.shown]);
+
+  // Escape dismisses the reveal (§7.5).
+  const revealUp = ui.revealOpen && !flying && shown.lastShot !== null;
+  useEffect(() => {
+    if (!revealUp) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') dispatch({ type: 'dismiss' });
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [revealUp, dispatch]);
 
   function onSubmit(e: FormEvent) {
     e.preventDefault();
@@ -199,70 +265,101 @@ function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
   }
 
   return (
-    <main className="play-screen" data-testid="play-screen">
-      <header className="top-bar">
-        <h1 className="wordmark wordmark-small" data-testid="wordmark">
-          {GAME_NAME}
-        </h1>
-        {motionToggle}
-      </header>
-      <p className="hole-line">
-        <span data-testid="hole-name">
-          {HOLE.course} — Hole {HOLE.number}, {HOLE.name}
-        </span>
-        <span className="hole-facts">
-          <span data-testid="hole-par" data-par={HOLE.par}>
-            Par {HOLE.par}
+    <main className="play-screen" data-testid="play-screen" ref={screenRef}>
+      <HoleMap
+        L={L}
+        lie={lieStatus(shown).id}
+        remaining={shown.remaining}
+        holed={shown.holed}
+        pickedUp={shown.pickedUp}
+        state={phase}
+        animKind={ui.animKind}
+        motionOn={motionOn}
+        flight={
+          flyingShot && ui.animKind
+            ? { kind: ui.animKind, from: flyingShot.from, to: flyingShot.to, moved: flyingShot.moved, t }
+            : null
+        }
+      />
+      <HazardLegend L={L} />
+
+      <div className="play-ui">
+      <header className="play-header" data-testid="play-header">
+        <div className="header-row">
+          <h1 className="wordmark wordmark-small" data-testid="wordmark">
+            {GAME_NAME}
+          </h1>
+          {motionToggle}
+        </div>
+        <p className="hole-line">
+          <span data-testid="hole-name">
+            {HOLE.course} — Hole {HOLE.number}, {HOLE.name}
           </span>
-          <span aria-hidden="true"> · </span>
-          <span data-testid="hole-yardage">{HOLE.yardage} yds</span>
-        </span>
-      </p>
+          <span className="hole-facts">
+            <span data-testid="hole-par" data-par={HOLE.par}>
+              Par {HOLE.par}
+            </span>
+            <span aria-hidden="true"> · </span>
+            <span data-testid="hole-yardage">{HOLE.yardage} yds</span>
+          </span>
+        </p>
+        <ul className="status-row" data-testid="status-row" aria-label="Hole status">
+          {statusItems(shown).map((item) => (
+            <li key={item.id} data-testid={item.id} {...{ [DATA_ATTR[item.id]]: item.data }} hidden={item.hidden}>
+              {item.text}
+            </li>
+          ))}
+        </ul>
+      </header>
 
-      <ul className="status-row" data-testid="status-row" aria-label="Hole status">
-        <li data-testid="distance-to-pin" data-yards={shown.holed ? 0 : shown.remaining}>
-          {shown.holed ? 'Holed' : `${shown.remaining} yds to pin`}
-        </li>
-        <li data-testid="lie" data-lie={lie.id}>
-          {lie.text}
-        </li>
-        <li data-testid="club" data-club={currentClub(shown)}>
-          {clubLabel(shown)}
-        </li>
-        <li data-testid="stroke-count" data-strokes={shown.strokes}>
-          {`Strokes: ${shown.strokes}`}
-        </li>
-        <li data-testid="penalty-count" data-penalties={shown.penalties}>
-          {`Penalties: ${shown.penalties}`}
-        </li>
-      </ul>
+      {/* The band between header and sheet: the hole shows through; the reveal sits here (§7.5). */}
+      <div className="play-band">
+        <div className="header-fade" aria-hidden="true" />
+        {revealUp && shown.lastShot && (
+          <RevealLayer key={ui.flightId} L={L} game={shown} animate={motionOn} onClose={() => dispatch({ type: 'dismiss' })} />
+        )}
+      </div>
 
-      <div className="play-grid">
-        <div className="left-col">
-          {over ? (
-            <ResultPanel game={shown} againRef={againRef} onAgain={() => dispatch({ type: 'reset' })} />
-          ) : (
-            <section className="question-card" data-testid="question-card" aria-labelledby="question-heading">
-              <h2 id="question-heading" className="card-kicker">
-                {current?.kind === 'bunker' ? 'Bunker escape' : `Shot ${shown.strokes + 1}`}
+      <section className="play-sheet" data-testid="play-sheet" aria-label="Your shot">
+        <p
+          className={`shot-result${stale}`}
+          data-testid="shot-result"
+          role="status"
+          aria-live="polite"
+          data-tier={shown.lastShot?.tier}
+          data-correct={shown.lastShot ? String(shown.lastShot.correct) : undefined}
+          data-distance={shown.lastShot?.moved}
+          data-nominal={shown.lastShot?.nominal}
+        >
+          {shown.lastShot?.message ?? ''}
+        </p>
+        {over ? (
+          <ResultPanel game={shown} againRef={againRef} onAgain={() => dispatch({ type: 'reset' })} />
+        ) : (
+          <section className="question-card" data-testid="question-card" aria-labelledby="question-kicker">
+            <div className="kicker-row">
+              <h2 id="question-kicker" className={`question-kicker${stale}`} data-testid="question-kicker">
+                {kickerText(shown)}
               </h2>
+              {shown.lie === 'bunker' && (
+                <p className={`bunker-attempt${stale}`} data-testid="bunker-attempt" data-attempt={shown.bunkerAttempt}>
+                  Escape attempt {shown.bunkerAttempt} of 2
+                </p>
+              )}
+            </div>
+            <form className="answer-form" onSubmit={onSubmit} noValidate>
               {current && (
-                <p
-                  className="prompt"
+                <label
+                  htmlFor="answer"
+                  className="question-prompt"
                   data-testid="question-prompt"
                   data-question-id={current.question.id}
                   data-question-kind={current.kind}
                 >
                   {current.question.prompt}
-                </p>
+                </label>
               )}
-              {shown.lie === 'bunker' && (
-                <p className="bunker-attempt" data-testid="bunker-attempt" data-attempt={shown.bunkerAttempt}>
-                  Escape attempt {shown.bunkerAttempt} of 2
-                </p>
-              )}
-              <form className="answer-form" onSubmit={onSubmit} noValidate>
-                <label htmlFor="answer">Your answer</label>
+              <div className="input-row">
                 <input
                   id="answer"
                   ref={inputRef}
@@ -272,6 +369,7 @@ function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
                   autoCapitalize="off"
                   spellCheck={false}
                   enterKeyHint="go"
+                  placeholder="Your answer"
                   value={ui.input}
                   readOnly={flying}
                   onChange={(e) => dispatch({ type: 'input', value: e.target.value })}
@@ -281,154 +379,101 @@ function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
                 <button type="submit" className="cta hit" data-testid="answer-submit" aria-disabled={flying ? 'true' : undefined}>
                   {flying ? 'Flying…' : 'Hit'}
                 </button>
-                {ui.emptyError && (
-                  <p id="answer-error" className="error" data-testid="answer-error">
-                    {EMPTY_ANSWER_MESSAGE}
-                  </p>
-                )}
-              </form>
-            </section>
-          )}
-
-          {flyingShot ? (
-            <FlightCounter shot={flyingShot} t={t} />
-          ) : (
-            shown.lastShot ? (
-              <RevealCard key={ui.flightId} shot={shown.lastShot} animate={motionOn} />
-            ) : (
-              <RarityHint />
-            )
-          )}
-
-          <p
-            className="shot-result"
-            data-testid="shot-result"
-            role="status"
-            aria-live="polite"
-            data-tier={shown.lastShot?.tier}
-            data-distance={shown.lastShot?.moved}
-            data-nominal={shown.lastShot?.nominal}
-          >
-            {shown.lastShot?.message ?? ''}
-          </p>
-        </div>
-
-        <HoleMap
-          lie={lie.id}
-          remaining={shown.remaining}
-          holed={shown.holed}
-          state={phase}
-          animKind={ui.animKind}
-          motionOn={motionOn}
-          flight={flyingShot && ui.animKind ? { kind: ui.animKind, from: flyingShot.from, to: flyingShot.to, t } : null}
-        />
+              </div>
+              {ui.emptyError && (
+                <p id="answer-error" className="error" data-testid="answer-error">
+                  {EMPTY_ANSWER_MESSAGE}
+                </p>
+              )}
+            </form>
+          </section>
+        )}
+      </section>
       </div>
-
-      <ul className="hazard-legend" data-testid="hazard-legend" aria-label="Map legend">
-        <li>
-          <span className="swatch sw-rough" aria-hidden="true" />
-          Gorse rough 440–341 yds
-        </li>
-        <li>
-          <span className="swatch sw-water" aria-hidden="true" />
-          Heron Creek (water) 340–201 yds
-        </li>
-        <li>
-          <span className="swatch sw-sand" aria-hidden="true" />
-          Bunkers 200–31 yds
-        </li>
-        <li>
-          <span className="swatch sw-green" aria-hidden="true" />
-          Green 30–0 yds
-        </li>
-      </ul>
     </main>
   );
 }
 
-const LADDER = [
-  ['legendary', 'Legendary', 'under 1%', '100%'],
-  ['rare', 'Rare', '1–5%', '85%'],
-  ['uncommon', 'Uncommon', '5–20%', '65%'],
-  ['common', 'Common', '20–40%', '45%'],
-  ['popular', 'Popular', 'over 40%', '30%'],
-] as const;
-
-/** Before the first stroke the reveal slot explains the rarity ladder (players who gave the answer → club %). */
-function RarityHint() {
-  return (
-    <section className="hint-card" aria-labelledby="hint-heading">
-      <h2 id="hint-heading" className="card-kicker">
-        Rarer flies further
-      </h2>
-      <ul className="ladder">
-        {LADDER.map(([id, name, share, club]) => (
-          <li key={id}>
-            <span className={`t-${id}`}>{name}</span>
-            <span>{share}</span>
-            <span className="pct">{club}</span>
-          </li>
-        ))}
-      </ul>
-      <p>Share of players giving your answer, and how much of the club you get.</p>
-    </section>
-  );
+interface RevealProps {
+  L: MapLayout;
+  game: GameState;
+  animate: boolean;
+  onClose: () => void;
 }
 
-/** During flight the reveal slot shows only the ticking yardage counter (§8.1 step 2). */
-function FlightCounter({ shot, t }: { shot: ShotResult; t: number }) {
-  const miss = isMissKind(animationPlan(shot.event, true).kind);
-  const text = shot.event === 'putt' && t >= FLIGHT_MS ? 'Holed!' : `+${counterAt(miss ? 0 : shot.moved, t)} yds`;
+/** The reveal over the map, between the header and the sheet (§7.5). It never takes focus. */
+function RevealLayer({ L, game, animate, onClose }: RevealProps) {
+  const shot = game.lastShot!;
+  const r = revealCopy(shot, game);
+  const hero = r.size === 'hero';
+  // At hole end the panel's top clears the cup by ≥ 40 px (the band starts at the header's
+  // bottom, which is ≥ HEADER_MIN), and its bottom clears the sheet by ≥ 8 px (CSS padding).
+  const top = r.holeOut ? Math.max(8, Math.round(L.pinY) + HOLE_END_REVEAL_GAP - HEADER_MIN) : 8;
+  // On a hole-out the scrim starts just above the panel, so the lit green, flag and Holed tag stay bright.
+  const scrim = r.holeOut
+    ? { background: `linear-gradient(rgba(15, 23, 19, 0) ${top - 20}px, rgba(15, 23, 19, 0.7) ${top - 4}px)` }
+    : undefined;
   return (
-    <section className="reveal-card flying" data-testid="reveal-card" aria-label="Shot in flight">
-      <p className="yardage-counter" data-testid="yardage-counter">
-        {text}
-      </p>
-    </section>
-  );
-}
-
-function RevealCard({ shot, animate }: { shot: ShotResult; animate: boolean }) {
-  const r = revealFor(shot);
-  return (
-    <section
-      className={`reveal-card tone-${r.tone}${animate ? ' fade-in' : ''}`}
-      data-testid="reveal-card"
-      data-tier={shot.tier}
-      aria-label="Last shot"
-    >
-      {r.tone === 'legendary' && animate && (
-        <span className="sparkles" aria-hidden="true">
-          {[0, 1, 2, 3, 4, 5].map((i) => (
-            <i key={i} className={`spark s${i}`} />
-          ))}
-        </span>
-      )}
-      <p className={`reveal-title t-${r.tone}`} data-testid="reveal-title">
-        {r.title}
-      </p>
-      <p className="reveal-answer" data-testid="reveal-answer">
-        {r.answer}
-      </p>
-      <p className="yardage-counter" data-testid="yardage-counter">
-        {r.counter}
-      </p>
-      {r.share && (
-        <p className="reveal-share" data-testid="reveal-share">
-          {r.share}
+    <div className={`reveal-layer${hero ? ' hero' : ''}${r.holeOut ? ' hole-out' : ''}`} style={{ paddingTop: top, ...scrim }}>
+      <section
+        className={`reveal-card size-${r.size} tone-${r.tone}${animate ? ' fade-in' : ''}`}
+        data-testid="reveal-card"
+        data-tier={r.tier}
+        data-correct={String(r.correct)}
+        data-size={r.size}
+        data-hole-out={r.holeOut ? 'true' : undefined}
+        aria-label="Last shot"
+      >
+        <button
+          type="button"
+          className="reveal-dismiss"
+          data-testid="reveal-dismiss"
+          onPointerDown={(e) => e.preventDefault()}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={onClose}
+        >
+          Close
+        </button>
+        {shot.tier === 'legendary' && animate && (
+          <span className="sparkles" aria-hidden="true">
+            {[0, 1, 2, 3, 4, 5].map((i) => (
+              <i key={i} className={`spark s${i}`} />
+            ))}
+          </span>
+        )}
+        <p className={`reveal-title t-${r.tone}`} data-testid="reveal-title">
+          {r.title}
         </p>
-      )}
-      {r.hazard && (
-        <p className="reveal-hazard" data-testid="reveal-hazard">
-          {r.hazard}
+        <p className="reveal-answer" data-testid="reveal-answer">
+          {r.answer}
         </p>
-      )}
-      {r.fact && (
-        <p className="reveal-fact" data-testid="reveal-fact">
-          {r.fact}
-        </p>
-      )}
-    </section>
+        {r.yards && (
+          <p className="reveal-yards" data-testid="reveal-yards">
+            {r.yards}
+          </p>
+        )}
+        {r.note && (
+          <p className="reveal-note" data-testid="reveal-note">
+            {r.note}
+          </p>
+        )}
+        {r.share && (
+          <p className="reveal-share" data-testid="reveal-share">
+            {r.share}
+          </p>
+        )}
+        {r.hazard && (
+          <p className="reveal-hazard" data-testid="reveal-hazard">
+            {r.hazard}
+          </p>
+        )}
+        {r.fact && (
+          <p className="reveal-fact" data-testid="reveal-fact">
+            {r.fact}
+          </p>
+        )}
+      </section>
+    </div>
   );
 }
 
@@ -442,34 +487,45 @@ function ResultPanel({
   onAgain: () => void;
 }) {
   const score = scoreFor(game.strokes, game.pickedUp);
+  const note = resultNote(game.correct, game.answered, game.strokes);
   return (
     <section
       className="hole-result"
       data-testid="hole-result"
       data-strokes={game.strokes}
+      data-penalties={game.penalties}
       data-vs-par={score.vsPar}
       data-label={score.label}
       data-picked-up={game.pickedUp ? 'true' : 'false'}
-      aria-labelledby="result-heading"
+      aria-labelledby="result-kicker"
     >
-      <h2 id="result-heading" className="card-kicker">
+      <h2 id="result-kicker" className="result-kicker" data-testid="result-kicker">
         Hole complete
       </h2>
-      <p className="result-score" data-testid="result-score">
-        {game.strokes}
-      </p>
-      <p className="result-label" data-testid="result-label">
-        {score.label} ({score.vsParText})
-      </p>
-      <p className="result-percentile" data-testid="result-percentile">
-        Better than {percentile(game.strokes)}% of players
-      </p>
-      <p className="result-sample-note" data-testid="result-sample-note">
-        {SAMPLE_NOTE}
-      </p>
       <p className="answer-tally" data-testid="answer-tally" data-correct={game.correct} data-answered={game.answered}>
         {tallyText(game.correct, game.answered)}
       </p>
+      <div className="score-row">
+        <p className="result-score" data-testid="result-score">
+          {game.strokes}
+        </p>
+        <div className="score-side">
+          <p className="result-label" data-testid="result-label">
+            {score.label} ({score.vsParText})
+          </p>
+          <p className="result-percentile" data-testid="result-percentile">
+            Better than {percentile(game.strokes)}% of players
+          </p>
+          <p className="result-sample-note" data-testid="result-sample-note">
+            {SAMPLE_NOTE}
+          </p>
+        </div>
+      </div>
+      {note && (
+        <p className="result-note" data-testid="result-note">
+          {note}
+        </p>
+      )}
       <button type="button" className="cta again" data-testid="play-again" ref={againRef} onClick={onAgain}>
         Play again
       </button>

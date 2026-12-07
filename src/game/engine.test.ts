@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyOutcome,
-  clubLabel,
   currentClub,
   currentQuestion,
   initialState,
@@ -69,7 +68,6 @@ describe('start state (§7.3)', () => {
     const s = initialState();
     expect(s).toMatchObject({ remaining: 440, lie: 'tee', strokes: 0, penalties: 0, answered: 0, correct: 0 });
     expect(currentClub(s)).toBe('driver');
-    expect(clubLabel(s)).toBe('Driver (280 yds)');
     expect(currentQuestion(s)?.question.id).toBe('m1-roi-counties');
   });
 });
@@ -98,7 +96,7 @@ describe('hazards (§3.4, §10.4)', () => {
     const [s1, s2, s3] = playOutcomes(['wrong', 'legendary', 'legendary']);
     expect(s1).toMatchObject({ strokes: 1, remaining: 440, lie: 'rough' });
     expect(s1.lastShot?.message).toBe('Stroke 1: Not accepted. In the rough: next shot at 70%. 440 yds to pin.');
-    expect(clubLabel(s1)).toBe('Driver (280 yds) — 70% from rough');
+    expect(currentClub(s1)).toBe('driver');
     expect(s2).toMatchObject({ strokes: 2, remaining: 244, lie: 'fairway' });
     expect(s2.lastShot).toMatchObject({ moved: 196, nominal: 196 });
     // 244 − 280 → capped at 3: factor 100 again (a 70% shot would be 196 → 48).
@@ -122,7 +120,6 @@ describe('hazards (§3.4, §10.4)', () => {
     expect(s2).toMatchObject({ lie: 'bunker', bunkerAttempt: 1, strokes: 2, remaining: 160, mainIndex: 2 });
     expect(currentQuestion(s2)).toMatchObject({ kind: 'bunker', question: { id: 'm1-bunker-tungsten' } });
     expect(currentClub(s2)).toBe('wedge');
-    expect(clubLabel(s2)).toBe('Wedge (bunker escape)');
     expect(s2.lastShot?.message).toBe('Stroke 2: Not accepted. In the bunker: answer the escape question. 160 yds to pin.');
     // A correct escape does not consume a main question either.
     const s3 = applyOutcome(s2, { kind: 'correct', tier: 'legendary' });
@@ -193,7 +190,6 @@ describe('pickup (§3.5)', () => {
     );
     expect(lieStatus(s)).toEqual({ id: 'picked-up', text: 'Picked up' });
     expect(currentClub(s)).toBe('none');
-    expect(clubLabel(s)).toBe('—');
     expect(currentQuestion(s)).toBeNull();
     expect(applyOutcome(s, { kind: 'correct', tier: 'legendary' })).toBe(s);
     expect(submitAnswer(s, 'Dublin')).toMatchObject({ ok: false, reason: 'over' });

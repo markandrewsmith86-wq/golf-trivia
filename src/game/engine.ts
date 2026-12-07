@@ -37,6 +37,8 @@ export type ShotEvent =
 export interface ShotResult {
   event: ShotEvent;
   tier: ShotTier;
+  /** Whether the answer was accepted (`data-correct`, §7.3). */
+  correct: boolean;
   /** Stroke number k of this answer (strokes before it + 1), the message prefix (§7.4). */
   stroke: number;
   /** Yards the ball actually moved (`data-distance`, §7.3). */
@@ -113,15 +115,6 @@ export function currentClub(state: GameState): ClubId | 'none' {
   return state.lie === 'bunker' ? 'wedge' : clubFor(state.remaining);
 }
 
-/** Club display text per §7.3. */
-export function clubLabel(state: GameState): string {
-  if (isOver(state)) return '—';
-  if (state.lie === 'bunker') return 'Wedge (bunker escape)';
-  const club = clubFor(state.remaining);
-  const base = club === 'putter' ? CLUB_NAME.putter : `${CLUB_NAME[club]} (${CLUB_MAX[club]} yds)`;
-  return state.lie === 'rough' ? `${base} — 70% from rough` : base;
-}
-
 /** Lie id and text for the status row, including the hole-over values (§7.3). */
 export function lieStatus(state: GameState): { id: string; text: string } {
   if (state.holed) return { id: 'holed', text: 'Holed' };
@@ -139,7 +132,7 @@ export function currentQuestion(state: GameState, bank: QuestionBank = defaultBa
   return question ? { kind: 'main', question } : null;
 }
 
-type ShotDraft = Omit<ShotResult, 'pickedUp' | 'stroke' | 'message' | 'from' | 'to'> & { body: string };
+type ShotDraft = Omit<ShotResult, 'pickedUp' | 'stroke' | 'message' | 'from' | 'to' | 'correct'> & { body: string };
 
 /** Finish a stroke: stroke prefix, tallies and the pickup cap (§3.5, §7.4). */
 function finish(before: GameState, after: GameState, correct: boolean, shot: ShotDraft): GameState {
@@ -147,6 +140,7 @@ function finish(before: GameState, after: GameState, correct: boolean, shot: Sho
   const { body, ...rest } = shot;
   const base = {
     ...rest,
+    correct,
     stroke,
     from: before.remaining,
     to: after.holed ? 0 : after.remaining,

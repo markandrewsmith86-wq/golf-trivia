@@ -64,42 +64,58 @@ describe('start screen (§7.1)', () => {
 });
 
 describe('play screen (§7.2–§7.6), reduced motion', () => {
-  it('renders the start of play with every required hook', async () => {
+  it('renders the start of play with every required hook (header, map, plates, sheet)', async () => {
     const user = userEvent.setup();
     await startPlay(user);
+    expect(byId('play-header').contains(byId('wordmark'))).toBe(true);
     expect(byId('wordmark').textContent).toBe('Long Shot');
     expect(byId('hole-name').textContent).toBe('Gorsemoor Links — Hole 1, The Creek');
     expect(byId('hole-par').textContent).toBe('Par 4');
     expect(byId('hole-yardage').textContent).toBe('440 yds');
     expect(byId('distance-to-pin').textContent).toBe('440 yds to pin');
     expect(attr('lie', 'data-lie')).toBe('tee');
-    expect(byId('club').textContent).toBe('Driver (280 yds)');
-    expect(byId('stroke-count').textContent).toBe('Strokes: 0');
-    expect(byId('penalty-count').textContent).toBe('Penalties: 0');
+    expect(byId('club').textContent).toBe('Driver');
+    expect(byId('stroke-count').textContent).toBe('Strokes 0');
+    expect(byId('penalty-count').hidden).toBe(true);
+    expect(attr('penalty-count', 'data-penalties')).toBe('0');
     const progress = byId('hole-progress');
     expect(progress.getAttribute('role')).toBe('progressbar');
     expect(progress.getAttribute('aria-valuemax')).toBe('440');
     expect(progress.getAttribute('aria-valuenow')).toBe('0');
+    expect(progress.getAttribute('aria-valuetext')).toBe('440 yds to pin');
     expect(progress.getAttribute('data-state')).toBe('idle');
     expect(screen.getAllByTestId('yard-sign').map((s) => s.getAttribute('data-yards'))).toEqual(['440', '300', '200', '100']);
     expect(screen.getAllByTestId('yard-sign').map((s) => s.textContent)).toEqual(['Tee 440', '300', '200', '100']);
+    expect(screen.getAllByTestId('map-lamp').length).toBeGreaterThanOrEqual(3);
     expect(byId('ball-marker').getAttribute('data-yards')).toBe('440');
     expect(byId('ball-tag').textContent).toBe('440 yds');
     expect(byId('pin-flag')).toBeTruthy();
+    // The hazard plates are a sibling of the progressbar, not inside it.
+    expect(progress.contains(byId('hazard-legend'))).toBe(false);
+    expect(byId('hazard-legend').getAttribute('aria-label')).toBe('Hazards');
+    expect(screen.getAllByTestId('hazard-label').map((l) => [l.getAttribute('data-band'), l.textContent])).toEqual([
+      ['rough', 'Gorse rough 341–440 yds'],
+      ['water', 'Heron Creek Water 201–340'],
+      ['bunker', 'Bunkers 31–200 yds'],
+      ['green', 'Green 0–30 yds'],
+    ]);
+    expect(byId('play-sheet').contains(byId('question-card'))).toBe(true);
+    expect(byId('question-kicker').textContent).toBe('Shot 1 · Rarer answers fly further');
     expect(attr('question-prompt', 'data-question-id')).toBe('m1-roi-counties');
-    expect(screen.getByLabelText('Your answer')).toBe(byId('answer-input'));
+    expect(byId('question-prompt').tagName).toBe('LABEL');
+    expect(screen.getByLabelText('Name one of the 26 counties of the Republic of Ireland.')).toBe(byId('answer-input'));
     expect(byId('answer-submit').textContent).toBe('Hit');
     expect(attr('shot-result', 'role')).toBe('status');
     expect(attr('shot-result', 'aria-live')).toBe('polite');
     expect(byId('shot-result').textContent).toBe('');
     expect(byId('shot-result').hasAttribute('data-distance')).toBe(false);
     expect(screen.queryByTestId('reveal-card')).toBeNull();
+    expect(screen.queryByTestId('yardage-counter')).toBeNull();
     expect(byId('motion-toggle').textContent).toBe('Motion: Off');
     expect(attr('motion-toggle', 'aria-pressed')).toBe('false');
-    expect(byId('hazard-legend').textContent).toContain('Heron Creek (water) 340–201 yds');
   });
 
-  it('status row is one ul; Strokes and Penalties are each read once; no dt/dd', async () => {
+  it('status row is one ul of single-text-node items; Strokes is read once; no dt/dd; penalties appear only when ≥ 1', async () => {
     const user = userEvent.setup();
     await startPlay(user);
     const row = byId('status-row');
@@ -107,9 +123,14 @@ describe('play screen (§7.2–§7.6), reduced motion', () => {
     expect(row.getAttribute('aria-label')).toBe('Hole status');
     const text = row.textContent ?? '';
     expect(text.match(/Strokes/g)).toHaveLength(1);
-    expect(text.match(/Penalties/g)).toHaveLength(1);
+    expect(text).not.toContain('·');
     expect(document.querySelectorAll('dt, dd')).toHaveLength(0);
     for (const li of row.querySelectorAll('li')) expect(li.childNodes).toHaveLength(1);
+    await hit(user, 'uncommon');
+    await hit(user, 'wrong');
+    expect(byId('penalty-count').hidden).toBe(false);
+    expect(byId('penalty-count').textContent).toBe('1 penalty');
+    expect(byId('stroke-count').textContent).toBe('Strokes 3');
   });
 
   it('empty submit shows the error, sets aria-invalid and changes nothing', async () => {
@@ -126,52 +147,76 @@ describe('play screen (§7.2–§7.6), reduced motion', () => {
     expect(attr('answer-input', 'aria-invalid')).toBe('false');
   });
 
-  it('birdie route: hooks, reveal card, hole over, result panel, then Play again resets', async () => {
+  it('birdie route: hero reveal, typing dismisses it, hole-out reveal, result sheet, then Play again resets', async () => {
     const user = userEvent.setup();
     await startPlay(user);
     await hit(user, 'rare');
     expect(byId('shot-result').textContent).toBe('Stroke 1: Rare answer. Driver 238 yds. 202 yds to pin, Fairway.');
     expect(attr('shot-result', 'data-tier')).toBe('rare');
+    expect(attr('shot-result', 'data-correct')).toBe('true');
     expect(attr('shot-result', 'data-distance')).toBe('238');
     expect(attr('shot-result', 'data-nominal')).toBe('238');
     expect(attr('hole-progress', 'data-state')).toBe('landed');
     expect(attr('hole-progress', 'data-anim-kind')).toBe('shot');
     expect(attr('hole-progress', 'aria-valuenow')).toBe('238');
+    expect(attr('reveal-card', 'data-size')).toBe('hero');
+    expect(attr('reveal-card', 'data-correct')).toBe('true');
     expect(byId('reveal-title').textContent).toBe('Rare');
     expect(byId('reveal-answer').textContent).toBe('“Mayo”');
-    expect(byId('yardage-counter').textContent).toBe('+238 yds');
+    expect(byId('reveal-yards').textContent).toBe('+238 yds');
     expect(byId('reveal-share').textContent).toBe('2.6% of players gave this answer');
+    expect(byId('reveal-note').textContent).toBe('A rare find: 85% of the club.');
     expect(screen.queryByTestId('reveal-fact')).toBeNull();
+    expect(screen.queryByTestId('yardage-counter')).toBeNull();
     expect(byId('ball-tag').textContent).toBe('202 yds');
+    expect(byId('question-kicker').textContent).toBe('Shot 2');
     expect(document.activeElement).toBe(byId('answer-input'));
 
+    // One typed character dismisses the reveal; the live text stays.
+    await user.type(byId('answer-input'), 'M');
+    expect(screen.queryByTestId('reveal-card')).toBeNull();
+    expect(byId('shot-result').textContent).toBe('Stroke 1: Rare answer. Driver 238 yds. 202 yds to pin, Fairway.');
+    await user.clear(byId('answer-input'));
     await hit(user, 'uncommon');
     expect(attr('club', 'data-club')).toBe('putter');
     expect(attr('lie', 'data-lie')).toBe('green');
+    expect(attr('reveal-card', 'data-size')).toBe('card');
     await hit(user, 'popular');
     expect(byId('shot-result').textContent).toBe('Stroke 3: Popular answer. Holed out in 3.');
-    expect(byId('yardage-counter').textContent).toBe('Holed!');
+    expect(attr('reveal-card', 'data-hole-out')).toBe('true');
+    expect(attr('reveal-card', 'data-size')).toBe('hero');
+    expect(byId('reveal-title').textContent).toBe('Birdie!');
+    expect(byId('reveal-note').textContent).toBe('Popular answer, holed in 3.');
+    expect(byId('reveal-yards').textContent).toBe('Putt 20 yds');
 
     // Hole over (§7.6): the form is removed, not disabled.
     for (const id of ['question-card', 'answer-input', 'answer-submit', 'question-prompt']) expect(screen.queryByTestId(id)).toBeNull();
-    expect(byId('club').textContent).toBe('—');
+    expect(byId('club').hidden).toBe(true);
     expect(attr('club', 'data-club')).toBe('none');
+    expect(byId('distance-to-pin').hidden).toBe(true);
     expect(byId('lie').textContent).toBe('Holed');
     expect(attr('lie', 'data-lie')).toBe('holed');
-    expect(byId('distance-to-pin').textContent).toBe('Holed');
     expect(attr('hole-progress', 'aria-valuenow')).toBe('440');
+    expect(attr('hole-progress', 'aria-valuetext')).toBe('Holed');
+    expect(attr('ball-marker', 'data-holed')).toBe('true');
     expect(byId('ball-tag').textContent).toBe('Holed');
     const result = byId('hole-result');
     expect(result.getAttribute('data-strokes')).toBe('3');
+    expect(result.getAttribute('data-penalties')).toBe('0');
     expect(result.getAttribute('data-vs-par')).toBe('-1');
     expect(result.getAttribute('data-label')).toBe('Birdie');
     expect(result.getAttribute('data-picked-up')).toBe('false');
+    expect(byId('result-kicker').textContent).toBe('Hole complete');
+    expect(byId('answer-tally').textContent).toBe('3 of 3 correct');
+    // The tally comes before the score in the sheet.
+    expect(byId('answer-tally').compareDocumentPosition(byId('result-score')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(byId('result-score').textContent).toBe('3');
     expect(byId('result-label').textContent).toBe('Birdie (-1)');
     expect(byId('result-percentile').textContent).toBe('Better than 94% of players');
     expect(byId('result-sample-note').textContent).toBe('Sample data: 1,000 practice players (M1)');
-    expect(byId('answer-tally').textContent).toBe('3 of 3 answered correctly');
+    expect(byId('result-note').textContent).toBe('Every answer right.');
     expect(document.activeElement).toBe(byId('play-again'));
+    expect(document.body.textContent).not.toContain('+0 yds');
 
     await user.keyboard('{Enter}');
     expect(attr('distance-to-pin', 'data-yards')).toBe('440');
@@ -185,23 +230,52 @@ describe('play screen (§7.2–§7.6), reduced motion', () => {
     expect(document.activeElement).toBe(byId('answer-input'));
   });
 
-  it('bunker miss shows the hazard reveal and the escape attempt; Offaly shows its fact', async () => {
+  it('Escape and Close dismiss the reveal and keep focus in the input', async () => {
+    const user = userEvent.setup();
+    await startPlay(user);
+    await hit(user, 'popular');
+    expect(attr('reveal-card', 'data-size')).toBe('card');
+    expect(byId('reveal-note').textContent).toBe('Safe and correct: 30% of the club.');
+    await user.keyboard('{Escape}');
+    expect(screen.queryByTestId('reveal-card')).toBeNull();
+    expect(document.activeElement).toBe(byId('answer-input'));
+    await hit(user, 'popular');
+    expect(byId('reveal-dismiss').textContent).toBe('Close');
+    await user.click(byId('reveal-dismiss'));
+    expect(screen.queryByTestId('reveal-card')).toBeNull();
+    expect(document.activeElement).toBe(byId('answer-input'));
+    expect(byId('shot-result').textContent).toBe('Stroke 2: Popular answer. Driver 84 yds. 272 yds to pin, Fairway.');
+  });
+
+  it('bunker miss shows the hazard reveal and the escape attempt; a wrong escape is tier escape, not correct; Offaly shows its fact', async () => {
     const user = userEvent.setup();
     await startPlay(user);
     await user.type(byId('answer-input'), 'Offaly{Enter}');
     expect(byId('reveal-title').textContent).toBe('Legendary');
+    expect(attr('reveal-card', 'data-size')).toBe('hero');
     expect(byId('reveal-fact').textContent).toBe("Offaly was known as King's County until 1922.");
     await hit(user, 'wrong');
     expect(byId('reveal-title').textContent).toBe('Not accepted');
+    expect(attr('reveal-card', 'data-correct')).toBe('false');
     expect(byId('reveal-answer').textContent).toBe('“xyzzy”');
     expect(byId('reveal-hazard').textContent).toBe('Bunker: escape question next');
+    expect(screen.queryByTestId('reveal-yards')).toBeNull();
+    expect(screen.queryByTestId('reveal-share')).toBeNull();
+    expect(byId('question-kicker').textContent).toBe('Bunker escape');
     expect(byId('bunker-attempt').textContent).toBe('Escape attempt 1 of 2');
     expect(attr('question-prompt', 'data-question-kind')).toBe('bunker');
-    expect(byId('club').textContent).toBe('Wedge (bunker escape)');
+    expect(byId('club').textContent).toBe('Wedge');
     expect(attr('hole-progress', 'data-anim-kind')).toBe('miss-bunker');
+    await hit(user, 'wrong');
+    expect(attr('shot-result', 'data-tier')).toBe('escape');
+    expect(attr('shot-result', 'data-correct')).toBe('false');
+    expect(attr('reveal-card', 'data-tier')).toBe('escape');
+    expect(attr('reveal-card', 'data-correct')).toBe('false');
+    expect(byId('bunker-attempt').textContent).toBe('Escape attempt 2 of 2');
+    expect(document.body.textContent).not.toContain('+0 yds');
   });
 
-  it('pickup: 9 misses → Picked up, +5, 0 of 9 answered correctly', async () => {
+  it('pickup: 9 misses → Picked up, +5, 0 of 9 correct, no result note', async () => {
     const user = userEvent.setup();
     await startPlay(user);
     for (let i = 0; i < 9; i++) await hit(user, 'wrong');
@@ -210,7 +284,9 @@ describe('play screen (§7.2–§7.6), reduced motion', () => {
     expect(attr('hole-result', 'data-picked-up')).toBe('true');
     expect(byId('lie').textContent).toBe('Picked up');
     expect(attr('lie', 'data-lie')).toBe('picked-up');
-    expect(byId('answer-tally').textContent).toBe('0 of 9 answered correctly');
+    expect(attr('hole-progress', 'aria-valuetext')).toBe('Picked up, 440 yds to pin');
+    expect(byId('answer-tally').textContent).toBe('0 of 9 correct');
+    expect(screen.queryByTestId('result-note')).toBeNull();
     expect(byId('result-percentile').textContent).toBe('Better than 0% of players');
     expect(byId('shot-result').textContent).toMatch(/Picked up after 9 strokes\.$/);
   });
@@ -240,59 +316,79 @@ describe('shot animation (§8), motion on', () => {
     fireEvent.submit(input.closest('form')!);
   }
 
-  it('flight: flying state, input lock, monotone counter, lands at 1300 ms; text updates only at landing', () => {
+  it('flight: flying state, input lock, stale text faded not changed, counter beside the ball, lands at 1300 ms', () => {
     reduceMotion = false;
     vi.useFakeTimers();
     render(<App />);
     fireEvent.click(byId('tee-off'));
     expect(byId('motion-toggle').textContent).toBe('Motion: On');
     expect(attr('motion-toggle', 'aria-pressed')).toBe('true');
-    type('Mayo');
+    type('xyzzy');
+    act(() => void vi.advanceTimersByTime(1100));
+    expect(attr('hole-progress', 'data-state')).toBe('landed');
+    const before = byId('shot-result').textContent;
+    type('xyzzy');
+    // A miss: no counter, no reveal, stale text faded with a class, text unchanged.
+    expect(attr('hole-progress', 'data-state')).toBe('flying');
+    expect(screen.queryByTestId('yardage-counter')).toBeNull();
+    expect(screen.queryByTestId('reveal-card')).toBeNull();
+    expect(byId('shot-result').className).toContain('is-stale');
+    expect(byId('question-kicker').className).toContain('is-stale');
+    expect(byId('shot-result').textContent).toBe(before);
+    act(() => void vi.advanceTimersByTime(1010));
+    expect(attr('hole-progress', 'data-state')).toBe('landed');
+    expect(byId('shot-result').className).not.toContain('is-stale');
+
+    // A Rare shot from the rough (question 3): the counter rides beside the ball and never goes down.
+    type('Netherlands');
     expect(attr('hole-progress', 'data-state')).toBe('flying');
     expect(attr('hole-progress', 'data-anim-kind')).toBe('shot');
     expect(byId('answer-input').hasAttribute('readonly')).toBe(true);
     expect(attr('answer-submit', 'aria-disabled')).toBe('true');
     expect(byId('answer-submit').textContent).toBe('Flying…');
-    expect(byId('shot-result').textContent).toBe('');
-    expect(attr('stroke-count', 'data-strokes')).toBe('0');
+    expect(screen.queryByTestId('ball-tag')).toBeNull();
+    expect(attr('stroke-count', 'data-strokes')).toBe('2');
     // A second Enter during flight adds no stroke.
     fireEvent.submit(byId('answer-input').closest('form')!);
     let prev = 0;
-    for (let t = 50; t < 1300; t += 50) {
+    for (let t = 50; t < 1250; t += 50) {
       act(() => void vi.advanceTimersByTime(50));
-      if (t < 1300 - 50) {
-        expect(attr('hole-progress', 'data-state')).toBe('flying');
-        const v = Number(/\+(\d+) yds/.exec(byId('yardage-counter').textContent ?? '')![1]);
-        expect(v).toBeGreaterThanOrEqual(prev);
-        prev = v;
-      }
+      expect(attr('hole-progress', 'data-state')).toBe('flying');
+      const v = Number(/^\+(\d+) yds$/.exec(byId('yardage-counter').textContent ?? '')![1]);
+      expect(v).toBeGreaterThanOrEqual(prev);
+      prev = v;
     }
-    act(() => void vi.advanceTimersByTime(60));
+    act(() => void vi.advanceTimersByTime(110));
     expect(attr('hole-progress', 'data-state')).toBe('landed');
-    expect(byId('yardage-counter').textContent).toBe('+238 yds');
-    expect(byId('shot-result').textContent).toBe('Stroke 1: Rare answer. Driver 238 yds. 202 yds to pin, Fairway.');
-    expect(attr('stroke-count', 'data-strokes')).toBe('1');
+    expect(screen.queryByTestId('yardage-counter')).toBeNull();
+    expect(attr('shot-result', 'data-distance')).toBe('167');
+    expect(byId('reveal-yards').textContent).toBe('+167 yds');
+    expect(attr('stroke-count', 'data-strokes')).toBe('3');
     expect(byId('answer-input').hasAttribute('readonly')).toBe(false);
     expect((byId('answer-input') as HTMLInputElement).value).toBe('');
     expect(byId('answer-submit').textContent).toBe('Hit');
     expect(document.activeElement).toBe(byId('answer-input'));
   });
 
-  it('a miss lands at 1000 ms with kind miss-rough; Motion Off makes the next stroke skip flying', () => {
+  it('Motion Off mid-flight lands at once with the final values; Motion Off skips flying on the next stroke', () => {
     reduceMotion = false;
     vi.useFakeTimers();
     render(<App />);
     fireEvent.click(byId('tee-off'));
-    type('xyzzy');
-    expect(attr('hole-progress', 'data-anim-kind')).toBe('miss-rough');
-    act(() => void vi.advanceTimersByTime(990));
+    type('Mayo');
+    act(() => void vi.advanceTimersByTime(400));
     expect(attr('hole-progress', 'data-state')).toBe('flying');
-    act(() => void vi.advanceTimersByTime(20));
-    expect(attr('hole-progress', 'data-state')).toBe('landed');
     fireEvent.click(byId('motion-toggle'));
     expect(byId('motion-toggle').textContent).toBe('Motion: Off');
+    expect(attr('hole-progress', 'data-state')).toBe('landed');
+    expect(byId('reveal-yards').textContent).toBe('+238 yds');
+    expect(byId('shot-result').textContent).toBe('Stroke 1: Rare answer. Driver 238 yds. 202 yds to pin, Fairway.');
+    expect(screen.queryByTestId('yardage-counter')).toBeNull();
+    // The cancelled timer does not land a second time.
+    act(() => void vi.advanceTimersByTime(2000));
+    expect(attr('stroke-count', 'data-strokes')).toBe('1');
     type('xyzzy');
     expect(attr('hole-progress', 'data-state')).toBe('landed');
-    expect(byId('shot-result').textContent).toBe('Stroke 2: Not accepted. In the rough: next shot at 70%. 440 yds to pin.');
+    expect(byId('shot-result').textContent).toBe('Stroke 2: Not accepted. In the water: 1 penalty stroke, ball dropped. 202 yds to pin.');
   });
 });
