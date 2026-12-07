@@ -24,3 +24,11 @@ Owner ideas not yet scheduled into a milestone. Each needs a designer spec and o
 - Scores are facts and are fine to store. Wikipedia text is CC BY-SA, so copy only the facts (player, event, year, round, score) and keep a source URL on each record.
 - Wikipedia usually gives round totals (e.g. "a 66 in round 2"), rarely hole-by-hole scores. That suits the Full course mode. Matching Blitz or Front 9 needs per-hole scorecards, which mostly come from tour scoring systems that need a licence. Fallback for short modes: match the score relative to par on a famous single hole when it is documented, or show the cards for full rounds only.
 - Every record is fact-checked and marked `status: draft` until verified, like the questions.
+
+## Time limit varies by the ball's lie (owner, 2026-12-07)
+
+Default stays 20 s per question for now. Later, the limit could depend on the lie (e.g. shorter on the green, longer in a bunker or the rough). Not scheduled; the timer is a pure helper (spec §3.6), so the per-lie value can be added there.
+
+## Open question: untimed rounds and the rarity pool (owner, 2026-12-07)
+
+Owner unsure whether untimed rounds' answers should count towards the day's rarity percentages. Decide in M4 when live rarity is built.
