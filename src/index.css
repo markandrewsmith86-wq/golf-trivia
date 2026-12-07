@@ -1,111 +1,443 @@
+/* Golf Trivia M1: plain, accessible DOM UI with a light links feel. Painterly canvas art is M2. */
 :root {
-  --text: #6b6375;
-  --text-h: #08060d;
-  --bg: #fff;
-  --border: #e5e4e7;
-  --code-bg: #f4f3ec;
-  --accent: #aa3bff;
-  --accent-bg: rgba(170, 59, 255, 0.1);
-  --accent-border: rgba(170, 59, 255, 0.5);
-  --social-bg: rgba(244, 243, 236, 0.5);
-  --shadow:
-    rgba(0, 0, 0, 0.1) 0 10px 15px -3px, rgba(0, 0, 0, 0.05) 0 4px 6px -2px;
+  --cream: #f6f0de;
+  --card: #fffdf6;
+  --ink: #1d2b22;
+  --ink-soft: #3f4f44;
+  --fairway: #2a6234;
+  --fairway-dark: #1f4a27;
+  --rough: #6f8f4a;
+  --water: #7fb2c9;
+  --sand: #e8d39c;
+  --green: #9bcf78;
+  --error: #9b1c13;
+  --focus: #b5541a;
 
-  --sans: system-ui, 'Segoe UI', Roboto, sans-serif;
-  --heading: system-ui, 'Segoe UI', Roboto, sans-serif;
-  --mono: ui-monospace, Consolas, monospace;
-
-  font: 18px/145% var(--sans);
-  letter-spacing: 0.18px;
-  color-scheme: light dark;
-  color: var(--text);
-  background: var(--bg);
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-
-  @media (max-width: 1024px) {
-    font-size: 16px;
-  }
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  line-height: 1.45;
+  color: var(--ink);
+  background: var(--cream);
+  -webkit-text-size-adjust: 100%;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --text: #9ca3af;
-    --text-h: #f3f4f6;
-    --bg: #16171d;
-    --border: #2e303a;
-    --code-bg: #1f2028;
-    --accent: #c084fc;
-    --accent-bg: rgba(192, 132, 252, 0.15);
-    --accent-border: rgba(192, 132, 252, 0.5);
-    --social-bg: rgba(47, 48, 58, 0.5);
-    --shadow:
-      rgba(0, 0, 0, 0.4) 0 10px 15px -3px, rgba(0, 0, 0, 0.25) 0 4px 6px -2px;
-  }
-
-  #social .button-icon {
-    filter: invert(1) brightness(2);
-  }
-}
-
-#root {
-  width: 1126px;
-  max-width: 100%;
-  margin: 0 auto;
-  text-align: center;
-  border-inline: 1px solid var(--border);
-  min-height: 100svh;
-  display: flex;
-  flex-direction: column;
+*,
+*::before,
+*::after {
   box-sizing: border-box;
 }
 
 body {
   margin: 0;
+  min-width: 320px;
+}
+
+.app {
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 12px 16px 32px;
 }
 
 h1,
-h2 {
-  font-family: var(--heading);
-  font-weight: 500;
-  color: var(--text-h);
-}
-
-h1 {
-  font-size: 56px;
-  letter-spacing: -1.68px;
-  margin: 32px 0;
-  @media (max-width: 1024px) {
-    font-size: 36px;
-    margin: 20px 0;
-  }
-}
-h2 {
-  font-size: 24px;
-  line-height: 118%;
-  letter-spacing: -0.24px;
-  margin: 0 0 8px;
-  @media (max-width: 1024px) {
-    font-size: 20px;
-  }
-}
-p {
+h2,
+p,
+dl,
+dd,
+figure {
   margin: 0;
 }
 
-code,
-.counter {
-  font-family: var(--mono);
-  display: inline-flex;
-  border-radius: 4px;
-  color: var(--text-h);
+/* Header */
+.hole-header {
+  padding: 12px 14px;
+  border: 2px solid var(--ink);
+  border-radius: 12px;
+  background: var(--fairway);
+  color: #fffbea;
+  box-shadow: 3px 3px 0 var(--ink);
 }
 
-code {
-  font-size: 15px;
-  line-height: 135%;
-  padding: 4px 8px;
-  background: var(--code-bg);
+.hole-header h1 {
+  font-size: 1.15rem;
+  line-height: 1.25;
+}
+
+.hole-meta {
+  margin-top: 2px;
+  font-weight: 600;
+}
+
+main {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 14px;
+}
+
+/* Hole strip */
+.strip-track {
+  position: relative;
+  height: 44px;
+  border: 2px solid var(--ink);
+  border-radius: 22px;
+  overflow: hidden;
+  background: var(--rough);
+}
+
+.band {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+
+.band-rough {
+  background: repeating-linear-gradient(135deg, #6f8f4a 0 6px, #5f7d3d 6px 12px);
+}
+
+.band-water {
+  background: repeating-linear-gradient(90deg, #8fd16a 0 10px, #84c460 10px 20px);
+}
+
+.band-water::after {
+  /* the creek itself, crossing the landing zone */
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 30%;
+  width: 40%;
+  background: var(--water);
+  border-left: 2px solid var(--ink);
+  border-right: 2px solid var(--ink);
+}
+
+.band-bunker {
+  background: repeating-linear-gradient(90deg, #8fd16a 0 10px, #84c460 10px 20px);
+}
+
+.band-bunker::after {
+  content: '';
+  position: absolute;
+  top: 18%;
+  bottom: 18%;
+  left: 15%;
+  right: 15%;
+  border-radius: 40%;
+  background: var(--sand);
+  border: 2px solid var(--ink);
+}
+
+.band-green {
+  background: var(--green);
+  border-left: 2px dashed var(--ink);
+}
+
+.legend .band-water,
+.legend .band-bunker {
+  background: var(--water);
+}
+
+.legend .band-bunker {
+  background: var(--sand);
+}
+
+.legend .band-water::after,
+.legend .band-bunker::after {
+  content: none;
+}
+
+.flag {
+  position: absolute;
+  top: 6px;
+  width: 3px;
+  height: 28px;
+  margin-left: -10px;
+  background: var(--ink);
+}
+
+.flag::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 3px;
+  border-left: 10px solid #d23b2a;
+  border-top: 6px solid transparent;
+  border-bottom: 6px solid transparent;
+}
+
+.ball {
+  position: absolute;
+  top: 50%;
+  width: 16px;
+  height: 16px;
+  margin: -8px 0 0 -8px;
+  border-radius: 50%;
+  background: #fff;
+  border: 2px solid var(--ink);
+  transition: left 600ms ease-out;
+}
+
+.ball-tee {
+  margin-left: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ball {
+    transition: none;
+  }
+}
+
+.legend {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px 12px;
+  font-size: 0.85rem;
+}
+
+.legend li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.swatch {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--ink);
+  border-radius: 3px;
+  flex: none;
+}
+
+.legend-range {
+  color: var(--ink-soft);
+}
+
+/* Status grid */
+.status {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.status > div {
+  padding: 6px 10px;
+  background: var(--card);
+  border: 2px solid var(--ink);
+  border-radius: 10px;
+  min-width: 0;
+}
+
+.status .status-wide {
+  grid-column: span 2;
+}
+
+.status dt {
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-soft);
+}
+
+.status dd {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* Cards */
+.card {
+  padding: 14px;
+  background: var(--card);
+  border: 2px solid var(--ink);
+  border-radius: 12px;
+  box-shadow: 3px 3px 0 var(--ink);
+}
+
+.card h2 {
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-soft);
+  margin-bottom: 6px;
+}
+
+.prompt {
+  font-size: 1.2rem;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.bunker-attempt {
+  display: inline-block;
+  margin-top: 8px;
+  padding: 2px 10px;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  background: var(--sand);
+  font-weight: 600;
+}
+
+.answer-form {
+  margin-top: 12px;
+}
+
+.answer-form label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.answer-row {
+  display: flex;
+  gap: 8px;
+}
+
+input[type='text'] {
+  flex: 1;
+  min-width: 0;
+  min-height: 48px;
+  padding: 10px 12px;
+  font: inherit;
+  font-size: 1.05rem;
+  color: var(--ink);
+  background: #fff;
+  border: 2px solid var(--ink);
+  border-radius: 10px;
+}
+
+input[aria-invalid='true'] {
+  border-color: var(--error);
+  box-shadow: 0 0 0 2px var(--error);
+}
+
+input:disabled {
+  background: #ece6d4;
+}
+
+button {
+  min-height: 48px;
+  min-width: 64px;
+  padding: 10px 18px;
+  font: inherit;
+  font-weight: 700;
+  font-size: 1.05rem;
+  color: #fffbea;
+  background: var(--fairway);
+  border: 2px solid var(--ink);
+  border-radius: 10px;
+  box-shadow: 2px 2px 0 var(--ink);
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  background: var(--fairway-dark);
+}
+
+button:active:not(:disabled) {
+  transform: translate(1px, 1px);
+  box-shadow: 1px 1px 0 var(--ink);
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.error {
+  margin-top: 6px;
+  color: var(--error);
+  font-weight: 600;
+}
+
+/* Shot result */
+.tier-badge {
+  display: inline-block;
+  margin-bottom: 6px;
+  padding: 2px 10px;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  font-weight: 700;
+  font-size: 0.9rem;
+  color: var(--ink);
+  background: #f1ecdc;
+}
+
+.tier-legendary {
+  background: #f4d35e;
+}
+
+.tier-rare {
+  background: #c9b6f2;
+}
+
+.tier-uncommon {
+  background: #a8dcf0;
+}
+
+.tier-common {
+  background: #c7e6a8;
+}
+
+.tier-popular {
+  background: #e9e2cf;
+}
+
+.tier-miss {
+  background: #f3c0b8;
+}
+
+.tier-escape {
+  background: var(--sand);
+}
+
+.shot-message {
+  font-weight: 600;
+  min-height: 1.45em;
+}
+
+.share,
+.hint {
+  margin-top: 4px;
+  color: var(--ink-soft);
+  font-size: 0.9rem;
+}
+
+/* Scorecard */
+.hole-result {
+  font-size: 1.1rem;
+  font-weight: 700;
+}
+
+.scorecard table {
+  width: 100%;
+  margin: 10px 0 14px;
+  border-collapse: collapse;
+  text-align: center;
+}
+
+.scorecard th,
+.scorecard td {
+  padding: 6px 4px;
+  border: 1.5px solid var(--ink);
+}
+
+.scorecard th {
+  background: #e6efd9;
+  font-size: 0.8rem;
+}
+
+.again {
+  width: 100%;
+}
+
+.legend .band-green {
+  border-left-style: solid;
 }
