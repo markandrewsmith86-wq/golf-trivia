@@ -17,6 +17,7 @@ A daily trivia game played on golf courses. Every correct answer is a shot; the 
 - Never show an ad during a shot. Rewarded ads are opt-in only (one mulligan per round); one interstitial at most, after the scorecard.
 - No ad profiling of under-18s. Gate all ad and analytics tracking behind a GDPR consent screen.
 - No real club logos, crests or photos. Course data limited to public facts (name, location, par, yardage).
+- A question's prompt must never contain any of its own accepted answers or aliases (whole word, ignoring case and accents), including in examples or brackets (owner rule, 2026-12-07). Enforced by a test over all question content.
 - Every question's accepted answers must be factually checked; mark unverified questions `status: draft` and keep them out of play.
 
 ## Stack
