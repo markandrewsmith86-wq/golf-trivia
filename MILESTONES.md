@@ -31,3 +31,4 @@ Emoji share card with no spoilers, one opt-in rewarded mulligan (stubbed ad), en
 **Exit:** playtester confirms no ad during a shot and no tracking before consent.
 
 ## Loop log
+- M1 loop 1 · designer: specs/M1.md (37 criteria) · engineer: lint/typecheck green, 98 unit tests · playtester: 37/37 PASS, 25 e2e · critic: **FAIL** (spec 4, code 4, a11y 4, art 2, hard limits 5, fun/fairness 2). Top fixes: an all-correct-but-popular round scores +4 like total failure; Boreen night art direction not applied; silent repeated misses in live region, stale hole-over UI, e2e not run on vite preview.
