@@ -4,7 +4,7 @@ Each milestone runs the gauntlet loop: game-designer → engineer → playtester
 
 | # | Milestone | Status |
 |---|-----------|--------|
-| M1 | Core loop (local, no backend) | In progress |
+| M1 | Core loop (local, no backend) | Passed (loop 3), awaiting owner approval |
 | M2 | Hole art and ball flight | Not started |
 | M3 | Question modes and answer matching | Not started |
 | M4 | Daily round and live rarity | Not started |
@@ -35,3 +35,6 @@ Emoji share card with no spoilers, one opt-in rewarded mulligan (stubbed ad), en
 - M1 loop 2 · designer: specs/M1.md v2 (59 criteria), docs/ART.md; 440-yd geometry, pickup 9, fixture rebalance, owner-directed art + shot animation; name "Long Shot" pending owner approval.
 - M1 loop 2 · designer: spec v2 (59 criteria), docs/ART.md, owner-directed art + shot animation · engineer: 93 unit tests green · playtester: 58/59 (AC45 status row wraps to 3 lines) · critic: **FAIL** (spec 3, code 4, a11y 4, art 3, hard limits 5, fun 4). Top fixes: status row as plain text, no double "Holed"; make the hole the hero of the play screen, fix lamp/tag/flag overlaps; miss and reveal sequencing (no "+0 yds", hide stale text in flight, celebratory hole-out, bigger rare reveal).
 - M1 loop 3 · designer: spec v3 (67 criteria), docs/ART.md: the map is the screen (full-bleed hole, header + question sheet, reserved tag lane), plain-text status row, hero reveal / no "+0", celebratory hole-out, positive framing copy; rules unchanged; name "Long Shot" approved.
+- M1 loop 3 · designer: spec v3 (67 criteria; full-bleed hole, status line, reveal overlay) · engineer: 97 unit tests green · playtester: **67/67 PASS**, 37 e2e · critic: **PASS** (spec 4, code 4, a11y 4, art 4, hard limits 5, fun 4). Carry-overs for M2: short-viewport layout (<628 px tall: pin under header, reveal overflow; 320 px header clip); reveal placement away from the ball and plates; merge hole-out reveal into one finished screen; status separator at line wrap; flight gap in the sheet.
+
+**M1 status: passed loop 3 — awaiting owner "approved".**
