@@ -1,0 +1,33 @@
+# Milestones
+
+Each milestone runs the gauntlet loop: game-designer → engineer → playtester → critic, repeated until the playtester reports every criterion PASS and the critic returns PASS (cap: 5 loops). The owner must reply "approved" before the next milestone starts.
+
+| # | Milestone | Status |
+|---|-----------|--------|
+| M1 | Core loop (local, no backend) | In progress |
+| M2 | Hole art and ball flight | Not started |
+| M3 | Question modes and answer matching | Not started |
+| M4 | Daily round and live rarity | Not started |
+| M5 | Scorecard, share card, monetisation stub, consent | Not started |
+
+## M1 Core loop (local, no backend)
+One hard-coded hole, clubs, rarity tiers from seeded fake answer counts, hazards, putting, score vs par.
+**Exit:** Vitest covers every scoring rule; a Playwright script completes the hole three ways (birdie, par, bogey via bunker).
+
+## M2 Hole art and ball flight
+Canvas pixel-art hole renderer, ball arc with trail and shadow, yardage counter, camera follows and zooms to the lie.
+**Exit:** screenshots at start, mid-flight and landing; 60fps on a mid-range phone profile in Playwright; reduced-motion setting skips the animation.
+
+## M3 Question modes and answer matching
+General Knowledge and Ireland modes, 60 checked prompts each, deterministic matching (case, accents, synonyms, fuzzy).
+**Exit:** matching tests on 200 sample inputs at 98%+ accuracy; no draft questions reachable in play.
+
+## M4 Daily round and live rarity
+Supabase tables and Edge Function, same course/questions for everyone, rarity computed from that day's answers per mode, midnight Dublin reset.
+**Exit:** a load test of 1,000 simulated players produces correct tier boundaries; no player can see others' raw answers.
+
+## M5 Scorecard, share card, monetisation stub, consent
+Emoji share card with no spoilers, one opt-in rewarded mulligan (stubbed ad), end-of-round interstitial stub, GDPR consent screen, basic analytics (day-1 and day-7 return, completion, shares).
+**Exit:** playtester confirms no ad during a shot and no tracking before consent.
+
+## Loop log
