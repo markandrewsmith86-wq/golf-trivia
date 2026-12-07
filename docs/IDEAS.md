@@ -32,3 +32,10 @@ Default stays 20 s per question for now. Later, the limit could depend on the li
 ## Open question: untimed rounds and the rarity pool (owner, 2026-12-07)
 
 Owner unsure whether untimed rounds' answers should count towards the day's rarity percentages. Decide in M4 when live rarity is built.
+
+## M4 anti-cheat notes from the M1 loop-4 critic (2026-12-07)
+
+- One attempt per mode per day, held on the server, so a reload or Play again can't preview the day's questions.
+- Timed or untimed is fixed for the day per player, closing the "play untimed, look answers up, then play timed" loophole.
+- Serve questions just-in-time from the server, not in the client bundle.
+- Don't show a global percentile on untimed rounds.
