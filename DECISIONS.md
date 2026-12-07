@@ -2,7 +2,7 @@
 
 Each entry: date, milestone, decision, reason.
 
-- 2026-12-07 · setup · The game lives in `golf-trivia/` inside the emerald-crm repo on branch `claude/modest-dirac-ojr72r`. Reason: it is the only repository this session can write to; the folder is self-contained (own package.json, no shared CI) so it can move to its own repo unchanged.
+- 2026-12-07 · setup · The game has its own private repo, `golf-trivia`. Reason: it was first built in a folder of the owner's CRM repo (the only repo the session could reach); the owner asked for it to be separate, so it was moved here with its history and removed from the CRM.
 - 2026-12-07 · setup · Inspiration: Krillion for the rarity-rewards-you mechanic (open answers, the less common the answer the bigger the reward). Mechanic only; no name, art, copy or layout is copied.
 - 2026-12-07 · M1 · Hole is fictional "Gorsemoor Links, Hole 1, The Creek", par 4, 400 yds, a straight line tracked as integer yards-to-pin. Hazards sit in yardage bands: rough 301–400, water 181–300, bunker 31–180, green 1–30 (no hazard). Reason: a wrong answer leaves the ball where it is, so the band lookup makes every lie deterministic; 400 yds makes birdie/par/bogey reachable with distinct tier mixes.
 - 2026-12-07 · M1 · Club is chosen automatically (shortest club whose max covers the distance; Putter ≤ 30). Reason: with the pin-high cap a long club never hurts, so a free choice is always Driver and would be a fake decision; the only skill input stays the answer's rarity, and scripted runs stay deterministic.
