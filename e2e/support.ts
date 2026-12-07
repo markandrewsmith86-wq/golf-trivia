@@ -1,8 +1,8 @@
 /**
- * Playtester support for M1 v2 (specs/M1.md, loop 2). Written from the spec only: the tier
- * function, clubs, bands, messages, reveal text and result fields below are an independent
- * reference model of §1–§7, not an import of src/game. Answers are chosen from the question
- * fixture by tier (§10: first answer in file order with the required tier).
+ * Playtester support for M1 v3 (specs/M1.md, loop 3). Written from the spec only: the tier
+ * function, clubs, bands, status texts, messages, reveal copy and result fields below are an
+ * independent reference model of §1–§7, not an import of src/game. Answers are chosen from the
+ * question fixture by tier (§10: first answer in file order with the required tier).
  */
 import { readFileSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -42,11 +42,19 @@ const TIER_PCT: Record<TierId, number> = { legendary: 100, rare: 85, uncommon: 6
 export const TIER_NAME: Record<TierId, string> = {
   legendary: 'Legendary', rare: 'Rare', uncommon: 'Uncommon', common: 'Common', popular: 'Popular',
 };
+/** §7.5 framing lines. */
+export const FRAMING: Record<TierId, string> = {
+  legendary: 'Under 1% found this. Full power.',
+  rare: 'A rare find: 85% of the club.',
+  uncommon: 'Off the beaten track: 65% of the club.',
+  common: 'Solid answer: 45% of the club.',
+  popular: 'Safe and correct: 30% of the club.',
+};
 const LIE_NAME: Record<Lie, string> = { tee: 'Tee', fairway: 'Fairway', rough: 'Rough', bunker: 'Bunker', green: 'Green' };
 const CLUB_MAX = { driver: 280, iron: 180, wedge: 100 } as const;
 const CLUB_NAME: Record<Club, string> = { driver: 'Driver', iron: 'Iron', wedge: 'Wedge', putter: 'Putter' };
 
-// §2 (v2 thresholds).
+// §2
 export function clubFor(r: number): Club {
   if (r <= 30) return 'putter';
   if (r <= 60) return 'wedge';
@@ -88,7 +96,20 @@ export function questionById(id: string): Question {
   return q;
 }
 
-interface Reveal { title: string; answer: string; counter: string; share?: string; hazard?: string; fact?: string }
+/** §7.5 reveal model. Absent fields must be absent from the DOM. */
+export interface Reveal {
+  title: string;
+  answer: string;
+  yards?: string;
+  share?: string;
+  note?: string;
+  hazard?: string;
+  fact?: string;
+  size: 'hero' | 'card';
+  holeOut: boolean;
+  tier: string;
+  correct: boolean;
+}
 
 /** Reference model of the hole (§1–§3, §7). */
 export class Model {
@@ -105,6 +126,7 @@ export class Model {
   correct = 0;
   message = '';
   tier = '';
+  lastCorrect = false;
   distance = 0;
   nominal = 0;
   reveal: Reveal | null = null;
@@ -115,15 +137,26 @@ export class Model {
     if (this.over) return 'none';
     return this.lie === 'bunker' ? 'wedge' : clubFor(this.remaining);
   }
-  get clubText(): string {
-    if (this.over) return '—';
-    if (this.lie === 'bunker') return 'Wedge (bunker escape)';
-    const c = clubFor(this.remaining);
-    const base = c === 'putter' ? 'Putter' : `${CLUB_NAME[c]} (${CLUB_MAX[c]} yds)`;
-    return this.lie === 'rough' ? `${base} — 70% from rough` : base;
-  }
   get lieId(): string { return this.holed ? 'holed' : this.pickedUp ? 'picked-up' : this.lie; }
   get lieText(): string { return this.holed ? 'Holed' : this.pickedUp ? 'Picked up' : LIE_NAME[this.lie]; }
+  /** §7.3 visible status items, in order. */
+  get statusTexts(): string[] {
+    const out: string[] = [];
+    if (!this.over) out.push(`${this.remaining} yds to pin`);
+    out.push(this.lieText);
+    if (!this.over) {
+      if (this.lie === 'bunker') out.push('Wedge');
+      else if (this.lie === 'rough') out.push(`${CLUB_NAME[clubFor(this.remaining)]} at 70%`);
+      else out.push(CLUB_NAME[clubFor(this.remaining)]);
+    }
+    out.push(`Strokes ${this.strokes}`);
+    if (this.penalties >= 1) out.push(this.penalties === 1 ? '1 penalty' : `${this.penalties} penalties`);
+    return out;
+  }
+  get kicker(): string {
+    if (this.lie === 'bunker') return 'Bunker escape';
+    return this.strokes === 0 ? 'Shot 1 · Rarer answers fly further' : `Shot ${this.strokes + 1}`;
+  }
   get questionId(): string | null {
     if (this.over) return null;
     if (this.lie === 'bunker') return BUNKER[this.bunkerIdx % BUNKER.length].id;
@@ -139,12 +172,16 @@ export class Model {
     this.strokes++;
     this.answered++;
     const quoted = (s: string) => `“${s}”`;
+    const miss = (hazard: string, tier: string): Reveal => ({
+      title: 'Not accepted', answer: quoted(typed.trim()), hazard, size: 'card', holeOut: false, tier, correct: false,
+    });
     let msg: string;
     if (this.lie === 'bunker') {
       this.bunkerIdx++;
       this.tier = 'escape';
       if (step !== 'wrong') {
         this.correct++;
+        this.lastCorrect = true;
         const before = this.remaining;
         this.remaining = Math.max(this.remaining - 50, 3);
         this.distance = before - this.remaining;
@@ -152,51 +189,57 @@ export class Model {
         this.afterMove();
         this.attempt = 0;
         msg = `Out of the bunker. ${this.remaining} yds to pin, ${LIE_NAME[this.lie]}.`;
-        this.reveal = { title: 'Escaped', answer: quoted(ans!.text), counter: `+${this.distance} yds` };
+        this.reveal = {
+          title: 'Escaped', answer: quoted(ans!.text), yards: `+${this.distance} yds`, note: 'Back in play.',
+          size: 'card', holeOut: false, tier: 'escape', correct: true,
+        };
       } else if (this.attempt === 1) {
+        this.lastCorrect = false;
         this.attempt = 2;
         this.distance = 0;
         this.nominal = 0;
         msg = 'Still in the bunker. One more escape attempt.';
-        this.reveal = { title: 'Not accepted', answer: quoted(typed.trim()), counter: '+0 yds', hazard: 'Still in the bunker' };
+        this.reveal = miss('Still in the bunker', 'escape');
       } else {
+        this.lastCorrect = false;
         this.attempt = 0;
         this.lie = 'fairway';
         this.distance = 0;
         this.nominal = 0;
         msg = `Ball dropped out of the bunker. ${this.remaining} yds to pin, Fairway.`;
-        this.reveal = { title: 'Not accepted', answer: quoted(typed.trim()), counter: '+0 yds', hazard: 'Dropped out of the bunker' };
+        this.reveal = miss('Dropped out of the bunker', 'escape');
       }
     } else {
       this.mainIdx++;
       if (step === 'wrong') {
+        this.lastCorrect = false;
         this.tier = 'miss';
         this.distance = 0;
         this.nominal = 0;
         const r = this.remaining;
         const band = bandAt(r);
-        const miss = (hazard: string) => ({ title: 'Not accepted', answer: quoted(typed.trim()), counter: '+0 yds', hazard });
         if (band === 'rough') {
           this.lie = 'rough';
           msg = `Not accepted. In the rough: next shot at 70%. ${r} yds to pin.`;
-          this.reveal = miss('Gorse rough: next shot at 70%');
+          this.reveal = miss('Gorse rough: next shot at 70%', 'miss');
         } else if (band === 'water') {
           this.strokes++;
           this.penalties++;
           this.lie = 'fairway';
           msg = `Not accepted. In the water: 1 penalty stroke, ball dropped. ${r} yds to pin.`;
-          this.reveal = miss('Heron Creek: +1 penalty stroke');
+          this.reveal = miss('Heron Creek: +1 penalty stroke', 'miss');
         } else if (band === 'bunker') {
           this.lie = 'bunker';
           this.attempt = 1;
           msg = `Not accepted. In the bunker: answer the escape question. ${r} yds to pin.`;
-          this.reveal = miss('Bunker: escape question next');
+          this.reveal = miss('Bunker: escape question next', 'miss');
         } else {
           msg = `Not accepted. Missed putt. ${r} yds to pin.`;
-          this.reveal = miss('Missed putt');
+          this.reveal = miss('Missed putt', 'miss');
         }
       } else {
         this.correct++;
+        this.lastCorrect = true;
         const tier = step as TierId;
         this.tier = tier;
         const club = clubFor(this.remaining);
@@ -207,7 +250,12 @@ export class Model {
           this.nominal = this.remaining;
           this.remaining = 0;
           msg = `${TIER_NAME[tier]} answer. Holed out in ${this.strokes}.`;
-          this.reveal = { title: TIER_NAME[tier], answer: quoted(ans!.text), counter: 'Holed!', share, fact: ans!.fact };
+          const title = this.strokes === 3 ? 'Birdie!' : this.strokes === 4 ? 'Par!' : 'Holed!';
+          this.reveal = {
+            title, answer: quoted(ans!.text), yards: `Putt ${this.distance} yds`, share,
+            note: `${TIER_NAME[tier]} answer, holed in ${this.strokes}.`, fact: ans!.fact,
+            size: 'hero', holeOut: true, tier, correct: true,
+          };
         } else {
           const lf = this.lie === 'rough' ? 70 : 100;
           const nominal = Math.floor((CLUB_MAX[club] * TIER_PCT[tier] * lf + 5000) / 10000);
@@ -218,7 +266,10 @@ export class Model {
           this.afterMove();
           const capped = nominal > this.distance ? ', stopped pin-high' : '';
           msg = `${TIER_NAME[tier]} answer. ${CLUB_NAME[club]} ${this.distance} yds${capped}. ${this.remaining} yds to pin, ${LIE_NAME[this.lie]}.`;
-          this.reveal = { title: TIER_NAME[tier], answer: quoted(ans!.text), counter: `+${this.distance} yds`, share, fact: ans!.fact };
+          this.reveal = {
+            title: TIER_NAME[tier], answer: quoted(ans!.text), yards: `+${this.distance} yds`, share, note: FRAMING[tier],
+            fact: ans!.fact, size: tier === 'legendary' || tier === 'rare' ? 'hero' : 'card', holeOut: false, tier, correct: true,
+          };
         }
       }
     }
@@ -237,13 +288,40 @@ export class Model {
       3: 'Birdie', 4: 'Par', 5: 'Bogey', 6: 'Double Bogey', 7: 'Triple Bogey', 8: 'Quadruple Bogey', 9: 'Quintuple Bogey',
     };
     const label = this.pickedUp ? 'Picked up' : labels[this.strokes];
-    return { label, vs, vsText };
+    const note = this.correct === this.answered && this.answered >= 1
+      ? (this.strokes <= 4 ? 'Every answer right.' : 'Every answer right. Rarer picks fly further.')
+      : null;
+    return { label, vs, vsText, note, tally: `${this.correct} of ${this.answered} correct` };
   }
 }
 
 export const tid = (page: Page, id: string): Locator => page.getByTestId(id);
 
 export const DISPLAY_STACK = '"Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, "Times New Roman", serif';
+
+// ---------------------------------------------------------------- geometry
+export interface Box { x: number; y: number; width: number; height: number }
+export const right = (b: Box) => b.x + b.width;
+export const bottom = (b: Box) => b.y + b.height;
+export const cy = (b: Box) => b.y + b.height / 2;
+export const cx = (b: Box) => b.x + b.width / 2;
+/** Strict intersection (touching edges do not count). */
+export const intersects = (a: Box, b: Box) =>
+  a.x < right(b) && b.x < right(a) && a.y < bottom(b) && b.y < bottom(a);
+
+export async function box(l: Locator, label = 'element'): Promise<Box> {
+  const b = await l.boundingBox();
+  expect(b, `${label} has a box`).toBeTruthy();
+  return b!;
+}
+export async function boxes(page: Page, id: string): Promise<{ b: Box; label: string }[]> {
+  const out: { b: Box; label: string }[] = [];
+  for (const [i, l] of (await tid(page, id).all()).entries()) {
+    const b = await l.boundingBox();
+    if (b) out.push({ b, label: `${id}[${i}]${(await l.getAttribute('data-yards')) ?? (await l.getAttribute('data-band')) ?? ''}` });
+  }
+  return out;
+}
 
 /** Choose the text to type for a step, from the question currently shown (read from the DOM). */
 export async function chooseAnswer(page: Page, step: Step): Promise<{ text: string; ans: Answer | null; q: Question }> {
@@ -260,57 +338,82 @@ export async function chooseAnswer(page: Page, step: Step): Promise<{ text: stri
   return { text: a.text, ans: a, q };
 }
 
-export async function expectReveal(page: Page, m: Model) {
-  const rv = m.reveal!;
+/** §7.5: the reveal's children match the model; absent fields are absent. */
+export async function expectReveal(page: Page, rv: Reveal) {
   const card = tid(page, 'reveal-card');
   await expect(card).toHaveCount(1);
+  await expect(card).toBeVisible();
+  await expect(card).toHaveAttribute('data-tier', rv.tier);
+  await expect(card).toHaveAttribute('data-correct', String(rv.correct));
+  await expect(card).toHaveAttribute('data-size', rv.size);
+  if (rv.holeOut) await expect(card).toHaveAttribute('data-hole-out', 'true');
+  else expect(await card.getAttribute('data-hole-out')).toBeNull();
   await expect(tid(page, 'reveal-title')).toHaveText(rv.title);
   await expect(tid(page, 'reveal-answer')).toHaveText(rv.answer);
-  await expect(card.getByTestId('yardage-counter')).toHaveText(rv.counter);
-  for (const [key, id] of [['share', 'reveal-share'], ['hazard', 'reveal-hazard'], ['fact', 'reveal-fact']] as const) {
+  await expect(tid(page, 'reveal-dismiss')).toHaveText('Close');
+  for (const [key, id] of [
+    ['yards', 'reveal-yards'], ['share', 'reveal-share'], ['note', 'reveal-note'], ['hazard', 'reveal-hazard'], ['fact', 'reveal-fact'],
+  ] as const) {
     const v = rv[key];
-    if (v) await expect(tid(page, id)).toHaveText(v);
-    else await expect(tid(page, id)).toHaveCount(0);
+    if (v) await expect(tid(page, id), id).toHaveText(v);
+    else await expect(tid(page, id), `${id} absent`).toHaveCount(0);
   }
+}
+
+/** Visible status-row item texts, in order (hidden items excluded). */
+export async function visibleStatus(page: Page): Promise<string[]> {
+  return tid(page, 'status-row').locator('li').evaluateAll((lis) =>
+    lis.filter((li) => !(li as HTMLElement).hidden && getComputedStyle(li).display !== 'none').map((li) => (li.textContent ?? '').trim()),
+  );
 }
 
 /** Assert every §7 hook matches the model. */
 export async function expectState(page: Page, m: Model) {
-  await expect(tid(page, 'hole-progress')).toHaveAttribute('data-state', m.strokes === 0 ? /^(idle|landed)$/ : 'landed');
-  await expect(tid(page, 'stroke-count')).toHaveAttribute('data-strokes', String(m.strokes));
-  await expect(tid(page, 'stroke-count')).toHaveText(`Strokes: ${m.strokes}`);
-  await expect(tid(page, 'penalty-count')).toHaveAttribute('data-penalties', String(m.penalties));
-  await expect(tid(page, 'penalty-count')).toHaveText(`Penalties: ${m.penalties}`);
-  const yards = m.holed ? 0 : m.remaining;
-  await expect(tid(page, 'distance-to-pin')).toHaveAttribute('data-yards', String(yards));
-  await expect(tid(page, 'distance-to-pin')).toHaveText(m.holed ? 'Holed' : `${m.remaining} yds to pin`);
   const hp = tid(page, 'hole-progress');
+  await expect(hp).toHaveAttribute('data-state', m.strokes === 0 ? /^(idle|landed)$/ : 'landed');
   await expect(hp).toHaveAttribute('role', 'progressbar');
   await expect(hp).toHaveAttribute('aria-label', 'Hole progress');
   await expect(hp).toHaveAttribute('aria-valuemax', '440');
   await expect(hp).toHaveAttribute('aria-valuemin', '0');
   await expect(hp).toHaveAttribute('aria-valuenow', String(m.holed ? 440 : 440 - m.remaining));
-  await expect(hp).toHaveAttribute('aria-valuetext', m.holed ? 'Holed' : `${m.remaining} yds to pin`);
-  await expect(tid(page, 'ball-marker')).toHaveAttribute('data-yards', String(yards));
-  await expect(tid(page, 'ball-tag')).toHaveText(m.holed ? 'Holed' : `${m.remaining} yds`);
+  await expect(hp).toHaveAttribute(
+    'aria-valuetext',
+    m.holed ? 'Holed' : m.pickedUp ? `Picked up, ${m.remaining} yds to pin` : `${m.remaining} yds to pin`,
+  );
+  // Status row (§7.3).
+  const yards = m.holed ? 0 : m.remaining;
+  await expect(tid(page, 'stroke-count')).toHaveAttribute('data-strokes', String(m.strokes));
+  await expect(tid(page, 'stroke-count')).toHaveText(`Strokes ${m.strokes}`);
+  await expect(tid(page, 'penalty-count')).toHaveAttribute('data-penalties', String(m.penalties));
+  if (m.penalties === 0) await expect(tid(page, 'penalty-count')).toBeHidden();
+  else await expect(tid(page, 'penalty-count')).toHaveText(m.penalties === 1 ? '1 penalty' : `${m.penalties} penalties`);
+  await expect(tid(page, 'distance-to-pin')).toHaveAttribute('data-yards', String(yards));
   await expect(tid(page, 'lie')).toHaveAttribute('data-lie', m.lieId);
   await expect(tid(page, 'lie')).toHaveText(m.lieText);
   await expect(tid(page, 'club')).toHaveAttribute('data-club', m.club);
-  await expect(tid(page, 'club')).toHaveText(m.clubText);
+  if (m.over) {
+    await expect(tid(page, 'distance-to-pin')).toBeHidden();
+    await expect(tid(page, 'club')).toBeHidden();
+  } else {
+    await expect(tid(page, 'distance-to-pin')).toHaveText(`${m.remaining} yds to pin`);
+  }
+  expect(await visibleStatus(page)).toEqual(m.statusTexts);
+  // Map hooks.
+  await expect(tid(page, 'ball-marker')).toHaveAttribute('data-yards', String(yards));
+  await expect(tid(page, 'ball-tag')).toHaveText(m.holed ? 'Holed' : `${m.remaining} yds`);
   if (!m.over) {
     await expect(tid(page, 'question-card')).toHaveCount(1);
+    await expect(tid(page, 'question-kicker')).toHaveText(m.kicker);
     await expect(tid(page, 'question-prompt')).toHaveAttribute('data-question-id', m.questionId!);
     await expect(tid(page, 'question-prompt')).toHaveAttribute('data-question-kind', m.questionKind);
     await expect(tid(page, 'question-prompt')).toHaveText(questionById(m.questionId!).prompt);
     await expect(tid(page, 'answer-input')).toHaveValue('');
     await expect(tid(page, 'answer-submit')).toHaveText('Hit');
   } else {
-    // §7.6 / AC43: removed, not disabled.
-    await expect(tid(page, 'question-card')).toHaveCount(0);
-    await expect(tid(page, 'question-prompt')).toHaveCount(0);
-    await expect(tid(page, 'answer-input')).toHaveCount(0);
-    await expect(tid(page, 'answer-submit')).toHaveCount(0);
-    await expect(tid(page, 'answer-error')).toHaveCount(0);
+    // §7.6 / AC47: removed, not disabled.
+    for (const id of ['question-card', 'question-prompt', 'answer-input', 'answer-submit', 'answer-error']) {
+      await expect(tid(page, id), `${id} removed at hole end`).toHaveCount(0);
+    }
   }
   if (m.lie === 'bunker' && !m.over) {
     await expect(tid(page, 'bunker-attempt')).toHaveText(`Escape attempt ${m.attempt} of 2`);
@@ -328,45 +431,70 @@ export async function expectState(page: Page, m: Model) {
     await expect(tid(page, 'reveal-card')).toHaveCount(0);
   } else {
     await expect(res).toHaveText(m.message);
-    if (m.tier === 'escape' && m.reveal?.title === 'Not accepted') {
-      // Wrong escape: the spec's data-tier list has `escape` for bunker strokes; `miss` also tolerated.
-      await expect(res).toHaveAttribute('data-tier', /^(escape|miss)$/);
-    } else {
-      await expect(res).toHaveAttribute('data-tier', m.tier);
-    }
+    await expect(res).toHaveAttribute('data-tier', m.tier);
+    await expect(res).toHaveAttribute('data-correct', String(m.lastCorrect));
     await expect(res).toHaveAttribute('data-distance', String(m.distance));
     await expect(res).toHaveAttribute('data-nominal', String(m.nominal));
-    await expectReveal(page, m);
+    await expectReveal(page, m.reveal!);
   }
   if (m.over) {
     const r = m.result;
     const hr = tid(page, 'hole-result');
     await expect(hr).toHaveAttribute('data-strokes', String(m.strokes));
+    await expect(hr).toHaveAttribute('data-penalties', String(m.penalties));
     await expect(hr).toHaveAttribute('data-vs-par', String(r.vs));
     await expect(hr).toHaveAttribute('data-label', r.label);
     await expect(hr).toHaveAttribute('data-picked-up', String(m.pickedUp));
+    await expect(tid(page, 'result-kicker')).toHaveText('Hole complete');
     await expect(tid(page, 'result-score')).toHaveText(String(m.strokes));
     await expect(tid(page, 'result-label')).toHaveText(`${r.label} (${r.vsText})`);
     await expect(tid(page, 'result-percentile')).toHaveText(`Better than ${percentileOf(m.strokes)}% of players`);
     await expect(tid(page, 'result-sample-note')).toHaveText('Sample data: 1,000 practice players (M1)');
     const tally = tid(page, 'answer-tally');
-    await expect(tally).toHaveText(`${m.correct} of ${m.answered} answered correctly`);
+    await expect(tally).toHaveText(r.tally);
     await expect(tally).toHaveAttribute('data-correct', String(m.correct));
     await expect(tally).toHaveAttribute('data-answered', String(m.answered));
+    if (r.note) await expect(tid(page, 'result-note')).toHaveText(r.note);
+    else await expect(tid(page, 'result-note')).toHaveCount(0);
     await expect(tid(page, 'play-again')).toBeVisible();
     await expect(tid(page, 'play-again')).toHaveText('Play again');
     await expect(tid(page, 'play-again')).toBeFocused();
-    const st = await tid(page, 'result-score').evaluate((el) => {
-      const cs = getComputedStyle(el);
-      return { size: parseFloat(cs.fontSize), family: cs.fontFamily };
-    });
-    expect(st.size).toBeGreaterThanOrEqual(64);
-    expect(st.family).toBe(DISPLAY_STACK);
   } else {
     await expect(tid(page, 'hole-result')).toHaveCount(0);
     await expect(tid(page, 'play-again')).toHaveCount(0);
     await expect(tid(page, 'answer-input')).toBeFocused();
   }
+}
+
+/**
+ * Checks run in every landed state the routes visit:
+ *  AC43 — no "+0 yds" in the page text;
+ *  AC57 — header bottom ≤ 124, sheet bottom = viewport bottom ±1, sheet height ≤ 232 (≤ 320 at hole end, §7.2);
+ *  AC60 — ball-tag clear of every sign, lamp, flag and plate, and between header bottom and sheet top.
+ */
+export async function checkLanded(page: Page, label: string, over: boolean) {
+  const text = await page.evaluate(() => document.body.innerText);
+  expect(text, `${label}: "+0 yds" in page text`).not.toContain('+0 yds');
+  const vp = page.viewportSize()!;
+  const header = await box(tid(page, 'play-header'), 'play-header');
+  const sheet = await box(tid(page, 'play-sheet'), 'play-sheet');
+  expect(bottom(header), `${label}: play-header bottom`).toBeLessThanOrEqual(124);
+  expect(Math.abs(bottom(sheet) - vp.height), `${label}: play-sheet bottom`).toBeLessThanOrEqual(1);
+  expect(sheet.height, `${label}: play-sheet height`).toBeLessThanOrEqual(over ? 320 : 232);
+  const tag = await tid(page, 'ball-tag').boundingBox();
+  expect(tag, `${label}: ball-tag rendered`).toBeTruthy();
+  const obstacles = [
+    ...(await boxes(page, 'yard-sign')),
+    ...(await boxes(page, 'map-lamp')),
+    ...(await boxes(page, 'pin-flag')),
+    ...(await boxes(page, 'hazard-label')),
+  ];
+  expect(obstacles.length, `${label}: obstacles found`).toBeGreaterThanOrEqual(4 + 1 + 4 + 1);
+  for (const o of obstacles) {
+    expect(intersects(tag!, o.b), `${label}: ball-tag ${JSON.stringify(tag)} overlaps ${o.label} ${JSON.stringify(o.b)}`).toBe(false);
+  }
+  expect(tag!.y, `${label}: ball-tag top vs header bottom`).toBeGreaterThanOrEqual(bottom(header));
+  expect(bottom(tag!), `${label}: ball-tag bottom vs sheet top`).toBeLessThanOrEqual(sheet.y);
 }
 
 export async function teeOff(page: Page) {
@@ -389,7 +517,7 @@ export async function expectStartOfPlay(page: Page) {
 
 /**
  * Play one stroke: type the chosen answer and submit (Enter by default, or click Hit),
- * update the model and assert every hook (waits for landing). Returns the typed text.
+ * update the model and assert every hook plus the landed-state layout checks. Returns the typed text.
  */
 export async function stroke(page: Page, m: Model, step: Step, how: 'enter' | 'click' = 'enter', typedOverride?: string): Promise<string> {
   const { text, ans, q } = await chooseAnswer(page, step);
@@ -403,6 +531,7 @@ export async function stroke(page: Page, m: Model, step: Step, how: 'enter' | 'c
   }
   m.apply(step, typed, ans, q.players ?? 1000);
   await expectState(page, m);
+  await checkLanded(page, `after stroke ${m.answered} (${step})`, m.over);
   return typed;
 }
 

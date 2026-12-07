@@ -1,26 +1,27 @@
 /**
- * M1 v2 start screen, a11y, layout and map geometry: AC34, 45, 50, 51, 52, 53 (+ start screenshot for 59).
+ * M1 v3 start screen, status row, a11y and layout: AC37, 50, 55, 56, 57, 58, 61 (+ screenshots for AC67).
  */
-import { test, expect, type Page, type Locator } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
-import { DISPLAY_STACK, Model, play, shot, stroke, teeOff, tid } from './support';
+import { DISPLAY_STACK, Model, answerOfTier, bottom, box, cy, play, questionById, right, shot, stroke, teeOff, tid, visibleStatus } from './support';
 
 async function axe(page: Page, label: string) {
   const r = await new AxeBuilder({ page }).analyze();
   const summary = r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`);
   expect(summary, `axe violations on ${label}`).toEqual([]);
-  // color-contrast was actually evaluated (in passes or incomplete, not skipped).
   const ran = [...r.passes, ...r.incomplete, ...r.violations].some((x) => x.id === 'color-contrast');
   expect(ran, `color-contrast evaluated on ${label}`).toBe(true);
   return r;
 }
 
-async function noHScroll(page: Page) {
-  const sw = await page.evaluate(() => Math.max(document.documentElement.scrollWidth, document.body.scrollWidth));
-  expect(sw).toBeLessThanOrEqual(390);
+async function scrollDims(page: Page) {
+  return page.evaluate(() => ({
+    w: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth),
+    h: Math.max(document.documentElement.scrollHeight, document.body.scrollHeight),
+  }));
 }
 
-test('AC34: start screen wordmark, tagline, pitch, today, Tee off focus and size', async ({ page }) => {
+test('AC37: start screen wordmark, tagline, pitch, today, Tee off focus and size', async ({ page }) => {
   await page.goto('/');
   await expect(page).toHaveTitle('Long Shot — Gorsemoor Links');
   const wm = tid(page, 'wordmark');
@@ -43,98 +44,134 @@ test('AC34: start screen wordmark, tagline, pitch, today, Tee off focus and size
   expect(tst.ls / tst.fs).toBeGreaterThanOrEqual(0.1);
   await expect(tid(page, 'pitch')).toHaveText('Every right answer is a shot. The rarer it is, the further it flies.');
   await expect(tid(page, 'today')).toHaveText('Today: Gorsemoor Links · Hole 1, The Creek');
+  await expect(tid(page, 'start-preview')).toHaveAttribute('aria-hidden', 'true');
   const tee = tid(page, 'tee-off');
   await expect(tee).toHaveText('Tee off');
   await expect(tee).toBeFocused();
-  expect((await tee.boundingBox())!.height).toBeGreaterThanOrEqual(56);
+  expect((await box(tee)).height).toBeGreaterThanOrEqual(56);
   const how = tid(page, 'how-it-works');
   expect(await how.evaluate((el) => el.tagName)).toBe('DETAILS');
+  await shot(page, 'start');
   await how.locator('summary').click();
   await expect(how).toContainText('Your caddie hands you the shortest club that gets even a Popular answer onto the green. If no club can, you get the Driver.');
+  await shot(page, 'start-how-it-works');
   await how.locator('summary').click();
-  await shot(page, 'start');
-  await noHScroll(page);
   await tee.focus();
   await page.keyboard.press('Enter');
   await expect(tid(page, 'play-screen')).toBeVisible();
   await expect(tid(page, 'answer-input')).toBeFocused();
-  // play-bar wordmark
   const small = await tid(page, 'wordmark').evaluate((el) => ({ tag: el.tagName, size: parseFloat(getComputedStyle(el).fontSize) }));
   expect(small.tag).toBe('H1');
   expect(small.size).toBeGreaterThanOrEqual(22);
 });
 
-test('AC45: status row is a single ul; Strokes/Penalties once; ≤ 64 px; no dt/dd', async ({ page }) => {
-  await teeOff(page);
-  const check = async (label: string) => {
+test('AC50: status row in the 7 named states', async ({ page }) => {
+  const heights: Record<string, number> = {};
+  const check = async (label: string, expected: string[], maxH: number) => {
     const row = tid(page, 'status-row');
     expect(await row.evaluate((el) => el.tagName)).toBe('UL');
     await expect(row).toHaveAttribute('aria-label', 'Hole status');
     await expect(page.locator('[data-testid="status-row"]')).toHaveCount(1);
+    expect(await visibleStatus(page), `${label}: visible items`).toEqual(expected);
     const text = (await row.textContent())!;
-    expect(text.match(/Strokes/g)?.length).toBe(1);
-    expect(text.match(/Penalties/g)?.length).toBe(1);
-    expect.soft((await row.boundingBox())!.height, `status-row height (${label})`).toBeLessThanOrEqual(64);
+    expect(text, `${label}: no · in textContent`).not.toContain('·');
+    expect(text.match(/Strokes/g)?.length, `${label}: Strokes once`).toBe(1);
+    expect(text.match(/penalt(y|ies)/g)?.length ?? 0, `${label}: penalty at most once`).toBeLessThanOrEqual(1);
+    const styles = await row.locator('li').evaluateAll((lis) => lis.map((li) => {
+      const cs = getComputedStyle(li);
+      return {
+        border: ['Top', 'Right', 'Bottom', 'Left'].map((s) => parseFloat(cs.getPropertyValue(`border-${s.toLowerCase()}-width`))),
+        bg: cs.backgroundColor, shadow: cs.boxShadow, nodes: li.childNodes.length, nodeType: li.firstChild?.nodeType,
+      };
+    }));
+    for (const s of styles) {
+      expect(s.border.every((w) => w === 0), `${label}: li border ${s.border}`).toBe(true);
+      expect(s.bg, `${label}: li background`).toBe('rgba(0, 0, 0, 0)');
+      expect(s.shadow, `${label}: li box-shadow`).toBe('none');
+      expect(s.nodes, `${label}: li single text node`).toBe(1);
+      expect(s.nodeType).toBe(3);
+    }
+    const h = (await box(row)).height;
+    heights[label] = h;
+    expect(h, `${label}: status-row height`).toBeLessThanOrEqual(maxH);
     expect(await page.locator('dt, dd').count()).toBe(0);
-    // each item a single text node
-    const nodes = await row.locator('li').evaluateAll((lis) => lis.map((li) => li.childNodes.length));
-    expect(nodes.every((n) => n === 1)).toBe(true);
   };
-  await check('start');
-  // rough club label is the longest
+  await teeOff(page);
+  await check('start', ['440 yds to pin', 'Tee', 'Driver', 'Strokes 0'], 24);
   await play(page, new Model(), ['wrong']);
-  await check('rough');
-  await shot(page, 'status-row-rough');
+  await check('rough', ['440 yds to pin', 'Rough', 'Driver at 70%', 'Strokes 1'], 24);
+  await teeOff(page);
+  await play(page, new Model(), ['uncommon', 'wrong']);
+  await check('water', ['258 yds to pin', 'Fairway', 'Driver', 'Strokes 3', '1 penalty'], 44);
   await teeOff(page);
   await play(page, new Model(), ['legendary', 'wrong']);
-  await check('bunker');
+  await check('bunker', ['160 yds to pin', 'Bunker', 'Wedge', 'Strokes 2'], 24);
+  await teeOff(page);
+  const b = new Model();
+  await play(page, b, ['rare', 'uncommon']);
+  await check('green', ['20 yds to pin', 'Green', 'Putter', 'Strokes 2'], 24);
+  await play(page, b, ['popular']);
+  await check('holed', ['Holed', 'Strokes 3'], 24);
+  await teeOff(page);
+  await play(page, new Model(), Array(9).fill('wrong'));
+  await check('picked up', ['Picked up', 'Strokes 9'], 24);
+  test.info().annotations.push({ type: 'status-row heights', description: JSON.stringify(heights) });
 });
 
-async function size(l: Locator) {
-  const b = (await l.boundingBox())!;
-  return { w: b.width, h: b.height };
-}
-
-test('AC50: touch targets ≥ 44×44', async ({ page }) => {
+test('AC55: touch targets ≥ 44×44 (incl. reveal Close)', async ({ page }) => {
+  const sz = async (id: string, minH = 44) => {
+    const b = await box(tid(page, id), id);
+    expect(b.width, id).toBeGreaterThanOrEqual(44);
+    expect(b.height, id).toBeGreaterThanOrEqual(minH);
+  };
   await page.goto('/');
-  for (const id of ['tee-off']) {
-    const s = await size(tid(page, id));
-    expect(s.w).toBeGreaterThanOrEqual(44);
-    expect(s.h).toBeGreaterThanOrEqual(44);
-  }
+  await sz('tee-off', 56);
   await page.keyboard.press('Enter');
-  for (const id of ['answer-input', 'answer-submit', 'motion-toggle']) {
-    const s = await size(tid(page, id));
-    expect(s.w, id).toBeGreaterThanOrEqual(44);
-    expect(s.h, id).toBeGreaterThanOrEqual(44);
-  }
-  await play(page, new Model(), ['rare', 'uncommon', 'popular']);
-  const s = await size(tid(page, 'play-again'));
-  expect(s.w).toBeGreaterThanOrEqual(44);
-  expect(s.h).toBeGreaterThanOrEqual(56);
+  for (const id of ['answer-input', 'answer-submit', 'motion-toggle']) await sz(id);
+  const m = new Model();
+  await stroke(page, m, 'rare');
+  await sz('reveal-dismiss'); // hero
+  await stroke(page, m, 'uncommon');
+  await stroke(page, m, 'popular');
+  await sz('reveal-dismiss'); // hole-out
+  await sz('play-again', 56);
+  await teeOff(page);
+  await stroke(page, new Model(), 'popular');
+  await sz('reveal-dismiss'); // card
 });
 
-test('AC51: axe — zero violations on start, play start, reveal, bunker+reveal, empty error, finished hole, pickup', async ({ page }) => {
+test('AC56: axe — zero violations on start, play start, hero, card, bunker+reveal, finished with hole-out reveal, pickup', async ({ page }) => {
+  test.setTimeout(120_000);
   await page.goto('/');
   await axe(page, 'start');
   await page.locator('summary').click();
   await axe(page, 'start (how it works open)');
-  await page.keyboard.press('Escape');
   await tid(page, 'tee-off').click();
   await expect(tid(page, 'play-screen')).toBeVisible();
   await axe(page, 'play start');
   await page.keyboard.press('Enter');
   await axe(page, 'empty-submit error');
   const m = new Model();
-  await stroke(page, m, 'legendary');
-  await axe(page, 'reveal (legendary)');
-  await stroke(page, m, 'wrong');
+  await stroke(page, m, 'rare');
+  await expect(tid(page, 'reveal-card')).toHaveAttribute('data-size', 'hero');
+  await axe(page, 'hero reveal (birdie stroke 1)');
+  await stroke(page, m, 'uncommon');
+  await expect(tid(page, 'reveal-card')).toHaveAttribute('data-size', 'card');
+  await axe(page, 'card reveal (uncommon)');
+  await stroke(page, m, 'popular');
+  await expect(tid(page, 'reveal-card')).toHaveAttribute('data-hole-out', 'true');
+  await axe(page, 'finished hole with hole-out reveal (birdie)');
+  await tid(page, 'reveal-dismiss').click();
+  await axe(page, 'finished hole, reveal closed');
+  await teeOff(page);
+  const bg = new Model();
+  await play(page, bg, ['legendary']);
+  await axe(page, 'hero reveal (legendary)');
+  await stroke(page, bg, 'wrong');
   await expect(tid(page, 'reveal-hazard')).toHaveText('Bunker: escape question next');
   await axe(page, 'bunker with reveal');
-  await stroke(page, m, 'escape');
-  await stroke(page, m, 'popular');
-  await stroke(page, m, 'popular');
-  await axe(page, 'finished hole (bogey)');
+  await stroke(page, bg, 'wrong');
+  await axe(page, 'wrong escape reveal');
   await teeOff(page);
   await play(page, new Model(), Array(9).fill('wrong'));
   await axe(page, 'finished hole (pickup)');
@@ -142,112 +179,113 @@ test('AC51: axe — zero violations on start, play start, reveal, bunker+reveal,
 
 test.describe('motion on', () => {
   test.use({ reducedMotion: 'no-preference' });
-  test('AC51: axe — zero violations mid-flight and on the landed reveal (motion on)', async ({ page }) => {
+  test('AC56: axe — zero violations mid-flight and on the landed Legendary hero (sparkles, motion on)', async ({ page }) => {
     await teeOff(page);
-    await page.keyboard.type('Mayo');
+    await page.keyboard.type('Offaly');
     await page.keyboard.press('Enter');
     await expect(tid(page, 'hole-progress')).toHaveAttribute('data-state', 'flying');
     await page.waitForTimeout(250);
     await axe(page, 'flying');
     await expect(tid(page, 'hole-progress')).toHaveAttribute('data-state', 'landed', { timeout: 3000 });
-    await page.waitForTimeout(400); // reveal fade done
-    await axe(page, 'landed reveal (motion on)');
+    await page.waitForTimeout(400);
+    await axe(page, 'landed legendary hero (motion on)');
+    await shot(page, 'reveal-legendary-motion');
   });
 });
 
-test('AC52: layout — no horizontal scroll; question card top/input bottom; map beside the card', async ({ page }) => {
+test('AC57: layout at 390×844 — full-bleed map, header, sheet, flag and tee sign clearances', async ({ page }) => {
   await page.goto('/');
-  await noHScroll(page);
+  expect((await scrollDims(page)).w).toBeLessThanOrEqual(390);
   await page.keyboard.press('Enter');
-  await noHScroll(page);
-  const card = (await tid(page, 'question-card').boundingBox())!;
-  const input = (await tid(page, 'answer-input').boundingBox())!;
-  const map = (await tid(page, 'hole-progress').boundingBox())!;
-  expect(card.y).toBeLessThanOrEqual(210);
-  expect(input.y + input.height).toBeLessThanOrEqual(470);
-  expect(map.x + map.width).toBeLessThanOrEqual(390);
-  expect(map.x).toBeGreaterThan(card.x + card.width);
-  expect(map.width).toBe(128);
-  expect(map.height).toBeGreaterThanOrEqual(400);
-  // Legend below the grid, texts exact.
-  const legend = tid(page, 'hazard-legend');
-  await expect(legend.locator('li')).toHaveText([
-    'Gorse rough 440–341 yds',
-    'Heron Creek (water) 340–201 yds',
-    'Bunkers 200–31 yds',
-    'Green 30–0 yds',
-  ]);
-  expect((await legend.boundingBox())!.y).toBeGreaterThanOrEqual(map.y + map.height);
-  // After a long reveal (bunker) and on finished screens
-  await play(page, new Model(), ['legendary', 'wrong']);
-  await noHScroll(page);
-  await teeOff(page);
+  await expect(tid(page, 'play-screen')).toBeVisible();
+  const d = await scrollDims(page);
+  expect(d.w).toBeLessThanOrEqual(390);
+  expect(d.h).toBeLessThanOrEqual(844);
+  const map = await box(tid(page, 'hole-progress'));
+  expect(Math.abs(map.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs(map.y)).toBeLessThanOrEqual(1);
+  expect(Math.abs(right(map) - 390)).toBeLessThanOrEqual(1);
+  expect(Math.abs(bottom(map) - 844)).toBeLessThanOrEqual(1);
+  const header = await box(tid(page, 'play-header'));
+  const sheet = await box(tid(page, 'play-sheet'));
+  expect(bottom(header)).toBeLessThanOrEqual(124);
+  expect(Math.abs(bottom(sheet) - 844)).toBeLessThanOrEqual(1);
+  expect(sheet.height).toBeLessThanOrEqual(232);
+  const ins = async (id: string) => {
+    const b = await box(tid(page, id), id);
+    expect(b.x >= sheet.x - 0.5 && b.y >= sheet.y - 0.5 && right(b) <= right(sheet) + 0.5 && bottom(b) <= bottom(sheet) + 0.5, `${id} inside play-sheet`).toBe(true);
+    return b;
+  };
+  await ins('question-prompt');
+  const input = await ins('answer-input');
+  const hit = await ins('answer-submit');
+  expect(Math.abs(cy(input) - cy(hit)), 'input and Hit on one row').toBeLessThanOrEqual(2);
+  const flag = await box(tid(page, 'pin-flag'));
+  const tee = await box(page.locator('[data-testid="yard-sign"][data-yards="440"]'));
+  expect(flag.y, `flag top ${flag.y} ≥ header bottom ${bottom(header)} + 4`).toBeGreaterThanOrEqual(bottom(header) + 4);
+  expect(bottom(tee), `sign 440 bottom ${bottom(tee)} ≤ sheet top ${sheet.y} − 4`).toBeLessThanOrEqual(sheet.y - 4);
+  expect(bottom(tee) - flag.y, 'flag top to sign 440 bottom').toBeGreaterThanOrEqual(450);
+  // Finished screens: no scroll either way.
   await play(page, new Model(), ['rare', 'uncommon', 'popular']);
-  await noHScroll(page);
+  const f = await scrollDims(page);
+  expect(f.w).toBeLessThanOrEqual(390);
+  expect(f.h).toBeLessThanOrEqual(844);
   await teeOff(page);
   await play(page, new Model(), Array(9).fill('wrong'));
-  await noHScroll(page);
+  const p = await scrollDims(page);
+  expect(p.w).toBeLessThanOrEqual(390);
+  expect(p.h).toBeLessThanOrEqual(844);
 });
 
-async function inside(inner: Locator, outer: Locator, label: string) {
-  const i = (await inner.boundingBox())!;
-  const o = (await outer.boundingBox())!;
-  expect(i, `${label} has a box`).toBeTruthy();
-  const ok = i.x >= o.x - 0.5 && i.y >= o.y - 0.5 && i.x + i.width <= o.x + o.width + 0.5 && i.y + i.height <= o.y + o.height + 0.5;
-  expect(ok, `${label} ${JSON.stringify(i)} inside map ${JSON.stringify(o)}`).toBe(true);
-}
+test('AC58: keyboard-open check at 390×500 — prompt, input and Hit fully visible', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 500 });
+  const visible = async (label: string) => {
+    for (const id of ['question-prompt', 'answer-input', 'answer-submit']) {
+      const b = await box(tid(page, id), id);
+      expect(b.y >= 0 && bottom(b) <= 500 && b.x >= 0 && right(b) <= 390, `${label}: ${id} ${JSON.stringify(b)} within 390×500`).toBe(true);
+    }
+  };
+  await page.goto('/');
+  await page.keyboard.press('Enter');
+  await expect(tid(page, 'answer-input')).toBeFocused();
+  await visible('after Tee off');
+  await shot(page, 'keyboard-open-start');
+  await page.keyboard.type(answerOfTier(questionById('m1-roi-counties'), 'rare').text);
+  await page.keyboard.press('Enter');
+  await expect(tid(page, 'shot-result')).toHaveText('Stroke 1: Rare answer. Driver 238 yds. 202 yds to pin, Fairway.');
+  const lines = await tid(page, 'shot-result').evaluate((el) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)));
+  test.info().annotations.push({ type: 'shot-result lines at 390×500', description: String(lines) });
+  await shot(page, 'keyboard-open-reveal');
+  await page.keyboard.type('N');
+  await expect(tid(page, 'reveal-card')).toHaveCount(0);
+  await visible('after birdie stroke 1 + one character');
+  await shot(page, 'keyboard-open');
+});
 
-async function geometry(page: Page, r: number) {
-  const map = tid(page, 'hole-progress');
-  const mb = (await map.boundingBox())!;
-  const ball = (await tid(page, 'ball-marker').boundingBox())!;
-  const cy = ball.y + ball.height / 2;
-  const expected = mb.y + ((24 + r) * mb.height) / 488;
-  expect(Math.abs(cy - expected), `ball centre y at ${r}: ${cy} vs ${expected}`).toBeLessThanOrEqual(3);
-  await inside(tid(page, 'ball-marker'), map, `ball-marker @${r}`);
-  await inside(tid(page, 'ball-tag'), map, `ball-tag @${r}`);
-  await inside(tid(page, 'pin-flag'), map, `pin-flag @${r}`);
-  for (const s of await tid(page, 'yard-sign').all()) await inside(s, map, `yard-sign ${await s.getAttribute('data-yards')}`);
-  return cy;
-}
-
-async function signCentres(page: Page) {
-  const out: Record<string, number> = {};
-  for (const s of await tid(page, 'yard-sign').all()) {
-    const b = (await s.boundingBox())!;
-    out[(await s.getAttribute('data-yards'))!] = b.y + b.height / 2;
-  }
-  return out;
-}
-
-test('AC53: map geometry — signs ordered, ball y per yardage, nothing clipped', async ({ page }) => {
-  await teeOff(page);
-  await expect(tid(page, 'yard-sign')).toHaveCount(4);
-  const labels = await tid(page, 'yard-sign').evaluateAll((els) => els.map((e) => [e.getAttribute('data-yards'), e.textContent]));
-  expect(Object.fromEntries(labels)).toEqual({ '440': 'Tee 440', '300': '300', '200': '200', '100': '100' });
-  const sc = await signCentres(page);
-  expect(Object.keys(sc).sort()).toEqual(['100', '200', '300', '440']);
-  expect(sc['100']).toBeLessThan(sc['200']);
-  expect(sc['200']).toBeLessThan(sc['300']);
-  expect(sc['300']).toBeLessThan(sc['440']);
-  await geometry(page, 440);
-  const m = new Model();
-  await stroke(page, m, 'rare');
-  const cy = await geometry(page, 202);
-  expect(cy).toBeGreaterThan(sc['200']);
-  expect(cy).toBeLessThan(sc['300']);
-  await stroke(page, m, 'uncommon');
-  await geometry(page, 20);
-  await stroke(page, m, 'popular');
-  await inside(tid(page, 'pin-flag'), tid(page, 'hole-progress'), 'pin-flag holed');
-  await inside(tid(page, 'ball-tag'), tid(page, 'hole-progress'), 'ball-tag holed');
-  // par stroke 3 → 3 yds
-  await teeOff(page);
-  const p = new Model();
-  await play(page, p, ['popular', 'rare', 'common']);
-  await geometry(page, 3);
-  // bunker lie (tag and lie patch)
-  await teeOff(page);
-  await play(page, new Model(), ['legendary', 'wrong']);
-  await geometry(page, 160);
+test('AC61: no uncovered horizontal band taller than 48 px (start, play start, finished)', async ({ page }) => {
+  const maxGap = async (ids: string[]) => {
+    const spans: [number, number][] = [];
+    for (const id of ids) {
+      const b = await box(tid(page, id).first(), id);
+      spans.push([Math.max(0, b.y), Math.min(844, bottom(b))]);
+    }
+    spans.sort((a, b) => a[0] - b[0]);
+    let covered = 0;
+    let gap = 0;
+    for (const [a, z] of spans) {
+      gap = Math.max(gap, a - covered);
+      covered = Math.max(covered, z);
+    }
+    gap = Math.max(gap, 844 - covered);
+    return { gap, spans };
+  };
+  await page.goto('/');
+  const start = await maxGap(['wordmark', 'tagline', 'pitch', 'today', 'start-preview', 'start-sheet']);
+  expect(start.gap, `start spans ${JSON.stringify(start.spans)}`).toBeLessThanOrEqual(48);
+  await page.keyboard.press('Enter');
+  const ps = await maxGap(['hole-progress']);
+  expect(ps.gap, `play spans ${JSON.stringify(ps.spans)}`).toBeLessThanOrEqual(48);
+  await play(page, new Model(), ['rare', 'uncommon', 'popular']);
+  const fin = await maxGap(['hole-progress']);
+  expect(fin.gap, `finished spans ${JSON.stringify(fin.spans)}`).toBeLessThanOrEqual(48);
 });
