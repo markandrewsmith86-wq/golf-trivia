@@ -32,7 +32,7 @@ const PROMPTS: Record<string, string> = {
   'm1-us-states-mno': 'Name a US state whose name begins with M, N or O.',
   'm1-eu-members': 'Name a member state of the European Union.',
   'm1-greek-letters': 'Name a letter of the Greek alphabet.',
-  'm1-first-20-elements': 'Name one of the first 20 chemical elements (hydrogen to calcium).',
+  'm1-first-20-elements': 'Name one of the first 20 chemical elements (atomic numbers 1 to 20).',
   'm1-south-america': 'Name a sovereign country in South America.',
   'm1-eu-capitals': 'Name the capital city of a European Union member state.',
   'm1-eu-languages': 'Name an official language of the European Union.',
@@ -229,6 +229,26 @@ describe('fixture content (§6.3)', () => {
     for (const [id, input, canonical] of cases) {
       expect(matchAnswer(byId[id].answers, input)?.text, `${id}: ${input}`).toBe(canonical);
     }
+  });
+
+  it('AC87: no prompt contains its own answers', () => {
+    // Owner rule 2026-12-07 (CLAUDE.md): no accepted answer or alias may appear in its own
+    // question's prompt as a whole word, ignoring case and accents, brackets and examples included.
+    const escape = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const all = [...fixture.main, ...fixture.bunker];
+    expect(all.length).toBe(14); // 9 verified + 1 draft main, 4 bunker
+    for (const q of all) {
+      const prompt = normalise(q.prompt);
+      for (const a of q.answers) {
+        for (const form of formsOf(a)) {
+          const whole = new RegExp(`(^|[^\\p{L}\\p{N}])${escape(form)}($|[^\\p{L}\\p{N}])`, 'u');
+          expect(whole.test(prompt), `${q.id}: prompt contains "${form}"`).toBe(false);
+        }
+      }
+    }
+    // The check itself catches the leak the owner found.
+    const leaked = normalise('Name one of the first 20 chemical elements (hydrogen to calcium).');
+    expect(/(^|[^\p{L}\p{N}])hydrogen($|[^\p{L}\p{N}])/u.test(leaked)).toBe(true);
   });
 
   it('every fact is a single sentence', () => {

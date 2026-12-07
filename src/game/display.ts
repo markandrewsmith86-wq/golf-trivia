@@ -102,14 +102,16 @@ const HAZARD_TEXT: Partial<Record<ShotResult['event'], string>> = {
 
 export interface RevealCopy {
   size: 'hero' | 'card';
-  holeOut: boolean;
   correct: boolean;
+  /** `data-timeout`: the question ran out of time (§3.6). */
+  timeout: boolean;
   /** `data-tier` (a tier id, 'miss' or 'escape'). */
   tier: ShotResult['tier'];
-  /** Colour class of the title: a tier id, 'holed', 'miss' or 'escape'. */
+  /** Colour class of the title: a tier id, 'miss' (Not accepted / Time's up) or 'escape'. */
   tone: string;
   title: string;
-  answer: string;
+  /** Absent for a timeout: nothing was submitted. */
+  answer?: string;
   yards?: string;
   share?: string;
   note?: string;
@@ -117,48 +119,40 @@ export interface RevealCopy {
   fact?: string;
 }
 
-/** Hole-out title by score: 3 Birdie!, 4 Par!, 5–9 Holed! (§7.5). */
-export function holeOutTitle(score: number): string {
-  if (score <= 3) return 'Birdie!';
-  if (score === 4) return 'Par!';
-  return 'Holed!';
-}
-
 /**
- * Reveal content for a landed stroke (§7.5). `state` is the state after the stroke; it gives
- * the score on a hole-out.
+ * Reveal content for a landed stroke (§7.5), or null when the stroke ended the hole: the
+ * finished screen shows it instead (v4, one finished screen). `state` is the state after it.
  */
-export function revealCopy(shot: ShotResult, state: GameState): RevealCopy {
-  const answer = `“${shot.answer}”`;
-  const base = { tier: shot.tier, correct: shot.correct, answer };
+export function revealCopy(shot: ShotResult, state: GameState): RevealCopy | null {
+  if (isOver(state)) return null;
+  const base = { tier: shot.tier, correct: shot.correct, timeout: shot.timeout };
   const hazard = HAZARD_TEXT[shot.event];
-  if (hazard) return { ...base, size: 'card', holeOut: false, tone: 'miss', title: 'Not accepted', hazard };
+  if (hazard) {
+    if (shot.timeout) return { ...base, size: 'card', tone: 'miss', title: "Time's up", hazard };
+    return { ...base, size: 'card', tone: 'miss', title: 'Not accepted', answer: `“${shot.answer}”`, hazard };
+  }
+  const answer = `“${shot.answer}”`;
   if (shot.event === 'escape') {
-    return { ...base, size: 'card', holeOut: false, tone: 'escape', title: 'Escaped', yards: `+${shot.moved} yds`, note: 'Back in play.' };
+    return { ...base, size: 'card', tone: 'escape', title: 'Escaped', answer, yards: `+${shot.moved} yds`, note: 'Back in play.' };
   }
   const tier = shot.tier as TierId;
   const share = shot.count !== undefined && shot.players ? `${pct(shot.count, shot.players)} of players gave this answer` : undefined;
-  const extras = { ...(share ? { share } : {}), ...(shot.fact ? { fact: shot.fact } : {}) };
-  if (shot.event === 'putt') {
-    return {
-      ...base,
-      ...extras,
-      size: 'hero',
-      holeOut: true,
-      tone: 'holed',
-      title: holeOutTitle(state.strokes),
-      yards: `Putt ${shot.moved} yds`,
-      note: `${TIER_NAME[tier]} answer, holed in ${state.strokes}.`,
-    };
-  }
   return {
     ...base,
-    ...extras,
+    ...(share ? { share } : {}),
+    ...(shot.fact ? { fact: shot.fact } : {}),
     size: tier === 'legendary' || tier === 'rare' ? 'hero' : 'card',
-    holeOut: false,
     tone: tier,
     title: TIER_NAME[tier],
+    answer,
     yards: `+${shot.moved} yds`,
     note: FRAMING[tier],
   };
+}
+
+/** `result-last` (§7.6): the holing putt, only when holed. No share: on the green any answer holes out. */
+export function resultLast(state: GameState): string | null {
+  const shot = state.lastShot;
+  if (!state.holed || !shot || shot.event !== 'putt') return null;
+  return `Last putt: “${shot.answer}”, ${TIER_NAME[shot.tier as TierId]} answer, ${shot.moved} yds.`;
 }

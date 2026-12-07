@@ -1,0 +1,86 @@
+import { describe, expect, it } from 'vitest';
+import {
+  QUESTION_LIMIT_MS,
+  REVEAL_MS,
+  REVEAL_MIN_RESUME_MS,
+  announceText,
+  nextTickAt,
+  questionLimitMs,
+  revealDeadline,
+  revealPause,
+  revealResume,
+  revealStart,
+  revealTimer,
+  timerAnnouncements,
+  timerView,
+} from './timing';
+
+describe('question timer helper (§3.6, §7.9, §8.3)', () => {
+  it('AC70: timerView(20000, e) at the listed elapsed times; timerAnnouncements; QUESTION_LIMIT_MS and REVEAL_MS', () => {
+    const cases: [number, number, string, number | null][] = [
+      [0, 20, 'running', null],
+      [9999, 11, 'running', null],
+      [10000, 10, 'warning', 10],
+      [14999, 6, 'warning', 10],
+      [15000, 5, 'warning', 5],
+      [19999, 1, 'warning', 5],
+      [20000, 0, 'expired', 5],
+      [25000, 0, 'expired', 5],
+    ];
+    for (const [e, secondsLeft, state, warning] of cases) {
+      expect(timerView(20000, e), String(e)).toEqual({ secondsLeft, state, warning });
+    }
+    expect(timerAnnouncements(20000)).toEqual([10000, 15000]);
+    expect(QUESTION_LIMIT_MS).toBe(20000);
+    expect(REVEAL_MS).toBe(6000);
+    // The one helper that decides the limit (owner-confirmed: 20 s everywhere, escapes included).
+    expect(questionLimitMs()).toBe(20000);
+    expect(questionLimitMs({ lie: 'bunker', kind: 'bunker' })).toBe(20000);
+    expect(questionLimitMs({ lie: 'green' })).toBe(20000);
+  });
+
+  it('every whole-second change and the warnings are scheduled: nextTickAt hits 1000, 2000 … 20000 exactly', () => {
+    const ticks: number[] = [];
+    for (let e = 0; e < 20000; e = nextTickAt(20000, e)) ticks.push(nextTickAt(20000, e));
+    expect(ticks).toEqual(Array.from({ length: 20 }, (_, i) => (i + 1) * 1000));
+    expect(nextTickAt(20000, 9999)).toBe(10000);
+    expect(nextTickAt(20000, 25000)).toBe(20000);
+    // The displayed number changes only at those ticks.
+    for (let e = 0; e < 20000; e += 250) expect(timerView(20000, e).secondsLeft).toBe(timerView(20000, Math.floor(e / 1000) * 1000 + (e % 1000 ? 1 : 0)).secondsLeft);
+  });
+
+  it('announcement text names the shot: "Shot 3: 10 seconds left." / "Shot 3: 5 seconds left."; none above 10 s', () => {
+    expect(announceText(3, 10)).toBe('Shot 3: 10 seconds left.');
+    expect(announceText(3, 5)).toBe('Shot 3: 5 seconds left.');
+    expect(announceText(3, null)).toBe('');
+  });
+});
+
+describe('reveal timer helper (§7.5, §8.3)', () => {
+  it('AC71: revealTimer: none → 6000; 2000–5000 → 9000; 1000–5500 → 10500; 5000–7000 → 9000 (2000 ms minimum); 1000–2000 and 3000–4000 → 8000', () => {
+    const p = (at: number) => ({ type: 'pause' as const, at });
+    const r = (at: number) => ({ type: 'resume' as const, at });
+    expect(revealTimer([])).toBe(6000);
+    expect(revealTimer([p(2000), r(5000)])).toBe(9000);
+    expect(revealTimer([p(1000), r(5500)])).toBe(10500);
+    expect(revealTimer([p(5000), r(7000)])).toBe(9000);
+    expect(revealTimer([p(1000), r(2000), p(3000), r(4000)])).toBe(8000);
+    // Still paused at the end: it never goes.
+    expect(revealTimer([p(1000)])).toBe(Infinity);
+    // An event at or after the removal changes nothing: it is gone by then.
+    expect(revealTimer([p(6000), r(9000)])).toBe(6000);
+  });
+
+  it('the stateful steps behind it: start, pause, resume with max(left, 2000), deadline null while paused', () => {
+    const c0 = revealStart(100);
+    expect(revealDeadline(c0)).toBe(6100);
+    const c1 = revealPause(c0, 5600); // 500 ms left
+    expect(c1).toEqual({ leftMs: 500, runningSince: null });
+    expect(revealDeadline(c1)).toBeNull();
+    expect(revealPause(c1, 9000)).toBe(c1); // already paused
+    const c2 = revealResume(c1, 9000);
+    expect(c2).toEqual({ leftMs: REVEAL_MIN_RESUME_MS, runningSince: 9000 });
+    expect(revealResume(c2, 9500)).toBe(c2); // already running
+    expect(revealDeadline(c2)).toBe(11000);
+  });
+});

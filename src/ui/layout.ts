@@ -88,8 +88,6 @@ export const LAMP_W = 10;
 export const LAMP_H = 32;
 /** Header height with a one-line status row: 4 + 44 + 18 + 4 + 20 + 8 (§7.2). It is never shorter. */
 export const HEADER_MIN = 98;
-/** The hole-out reveal's top sits at least this far below the cup (§7.5). */
-export const HOLE_END_REVEAL_GAP = 40;
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi);
 

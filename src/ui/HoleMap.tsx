@@ -1,7 +1,7 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { FLIGHT_MS, counterAt, isMissKind, type AnimKind } from '../game/anim';
 import { BALL_PIXELS, PAL, buildScenery, creekY, lampPost, type Px } from './art';
-import { COUNTER_H, COUNTER_W, TAG_GAP, TAG_H, TAG_W, mapLayout, yAt, type MapLayout } from './layout';
+import { COUNTER_H, COUNTER_W, TAG_GAP, TAG_H, TAG_W, mapLayout, yAt, type Band, type MapLayout } from './layout';
 
 const rects = (px: Px[], keyPrefix: string) =>
   px.map((p, i) => (
@@ -439,8 +439,11 @@ export function HoleMap({ L, lie, remaining, holed, flight, state, animKind, mot
   );
 }
 
-/** The four hazard plates over the map, in the left lane (§7.3, §9.4). A sibling of `hole-progress`. */
-export function HazardLegend({ L }: { L: MapLayout }) {
+/**
+ * The four hazard plates over the map, in the left lane (§7.3, §9.4). A sibling of `hole-progress`.
+ * `hidden` lists the plates a reveal panel would cut through; they step out of sight while it is up.
+ */
+export function HazardLegend({ L, hidden = [] }: { L: MapLayout; hidden?: readonly Band[] }) {
   return (
     <ul className="hazard-legend" data-testid="hazard-legend" aria-label="Hazards">
       {L.labels.map((l) => (
@@ -449,7 +452,14 @@ export function HazardLegend({ L }: { L: MapLayout }) {
           className="hazard-label"
           data-testid="hazard-label"
           data-band={l.band}
-          style={{ left: l.rect.x, top: l.rect.y, width: l.rect.w, height: l.rect.h }}
+          style={{
+            left: l.rect.x,
+            top: l.rect.y,
+            width: l.rect.w,
+            height: l.rect.h,
+            // Hidden while a reveal panel would cut through it (§7.5).
+            visibility: hidden.includes(l.band) ? 'hidden' : undefined,
+          }}
         >
           <span className="hl-name">{l.name}</span> <span className="hl-range">{l.range}</span>
         </li>

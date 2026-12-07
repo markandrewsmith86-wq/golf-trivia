@@ -1,4 +1,4 @@
-/* Long Shot M1 loop 3: night on the links, the hole is the screen (docs/ART.md). Tokens and contrast: specs/M1.md §9.1. */
+/* Long Shot M1 loop 4: night on the links, the hole is the screen (docs/ART.md). Tokens and contrast: specs/M1.md §9.1. */
 :root {
   --night: #0F1713;
   --surface: #18251E;
@@ -210,6 +210,38 @@ ul {
   margin-top: -16px;
 }
 
+.timer-setting {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+}
+
+.timer-toggle {
+  min-height: 44px;
+  min-width: 132px;
+  padding: 6px 16px;
+  background: var(--raised);
+  color: var(--cream);
+  border: 2px solid var(--edge);
+  border-radius: 0;
+  box-shadow: 2px 2px 0 var(--ink);
+  font: 700 15px/1 var(--font-body);
+  cursor: pointer;
+}
+
+.timer-toggle[aria-pressed='false'] {
+  background: var(--surface);
+  color: var(--parchment);
+}
+
+.timer-note {
+  max-width: 358px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--parchment);
+  text-align: center;
+}
+
 .tee-off {
   min-height: 60px;
   font-size: 22px;
@@ -358,15 +390,21 @@ ul {
 
 /* Status row: plain text with CSS-only separators, never boxed (§7.3). */
 .status-row {
+  --sep: 16px;
   margin-top: 4px;
   display: flex;
   flex-wrap: wrap;
+  column-gap: var(--sep);
+  /* Every item's separator sits in the gap before it. The first item of each line has its separator
+     outside the row's left edge, where this clip hides it, so no line ever starts with a dot (§7.3 v4). */
+  overflow: hidden;
   font-size: 14px;
   line-height: 20px;
   color: var(--cream);
 }
 
 .status-row li {
+  position: relative;
   white-space: nowrap;
   border: 0;
   background: none;
@@ -377,9 +415,13 @@ ul {
   display: none;
 }
 
-.status-row li:not([hidden]) ~ li::before {
+.status-row li::before {
   content: "\00B7" / "";
-  padding: 0 6px;
+  position: absolute;
+  top: 0;
+  right: 100%;
+  width: var(--sep);
+  text-align: center;
   color: var(--parchment);
 }
 
@@ -393,6 +435,18 @@ ul {
   border-radius: 16px 16px 0 0;
   box-shadow: inset 0 2px 0 var(--edge), 0 -8px 22px rgba(0, 0, 0, 0.5);
   padding: 12px 16px calc(16px + env(safe-area-inset-bottom));
+}
+
+/* "Playing the shot…" over the faded text during a flight (§7.2 v4): positioned, so it adds no height. */
+.flight-note {
+  position: absolute;
+  top: 12px;
+  left: 16px;
+  right: 16px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--parchment);
+  font-style: italic;
 }
 
 .shot-result {
@@ -431,6 +485,37 @@ ul {
   line-height: 16px;
   font-weight: 700;
   color: var(--lamp);
+  white-space: nowrap;
+}
+
+.question-kicker {
+  white-space: nowrap;
+}
+
+/* Right of the kicker: the timer warning (§7.9) or the Untimed tag. */
+.timer-warning,
+.untimed-tag {
+  margin-left: auto;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.timer-warning.w10 { color: var(--lamp); }
+.timer-warning.w5 { color: var(--error); }
+.untimed-tag { color: var(--parchment); }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 
 .question-prompt {
@@ -470,6 +555,46 @@ ul {
   border-color: var(--error);
 }
 
+/* The countdown ring (§7.9): 52 × 52 box, 44 px ring, 4 px arc, the seconds in the middle. */
+.question-timer {
+  flex: none;
+  position: relative;
+  width: 52px;
+  height: 52px;
+  display: grid;
+  place-items: center;
+  background: var(--surface);
+}
+
+.timer-ring {
+  display: block;
+}
+
+.timer-track {
+  fill: none;
+  stroke: var(--night);
+  stroke-width: 4;
+}
+
+.timer-arc {
+  fill: none;
+  stroke: var(--mint);
+  stroke-width: 4;
+}
+
+.question-timer.tone-lamp .timer-arc { stroke: var(--lamp); }
+.question-timer.tone-error .timer-arc { stroke: var(--error); }
+
+.timer-label {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font: 700 16px/1 var(--font-body);
+  color: var(--cream);
+  font-variant-numeric: tabular-nums;
+}
+
 .hit {
   flex: none;
   width: 96px;
@@ -488,23 +613,29 @@ ul {
 }
 
 /* ------------------------------------------------------------------ reveal over the map (§7.5) */
+/* The layer hugs the band edge on the side away from the ball (§7.5 v4): 8 px to the panel,
+   4 px past it. A hero's scrim is the layer's own background, so it never reaches the ball. */
 .reveal-layer {
   position: absolute;
-  inset: 0;
+  left: 0;
+  right: 0;
   display: flex;
-  flex-direction: column;
   justify-content: center;
-  align-items: center;
-  padding-bottom: 8px;
   pointer-events: none;
+}
+
+.reveal-layer.anchor-top {
+  top: 0;
+  padding: 8px 0 4px;
+}
+
+.reveal-layer.anchor-bottom {
+  bottom: 0;
+  padding: 4px 0 8px;
 }
 
 .reveal-layer.hero {
   background: rgba(15, 23, 19, 0.7);
-}
-
-.reveal-layer.hole-out {
-  justify-content: flex-start;
 }
 
 /* A chunky pixel frame: 9-slice with stepped corners, an ink rim and a lit edge. */
@@ -513,10 +644,10 @@ ul {
   pointer-events: auto;
   width: 342px;
   max-width: calc(100% - 16px);
-  padding: 12px 16px 14px;
+  padding: 10px 16px 12px;
   text-align: center;
   display: grid;
-  gap: 4px;
+  gap: 2px;
   border: 6px solid transparent;
   border-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' shape-rendering='crispEdges'%3E%3Cpath fill='%230A0F0C' d='M2 0h12v16H2zM0 2h16v12H0z'/%3E%3Cpath fill='%233A5546' d='M4 2h8v12H4zM2 4h12v8H2z'/%3E%3Cpath fill='%2321332A' d='M4 4h8v8H4z'/%3E%3C/svg%3E") 6 fill / 6px stretch;
   filter: drop-shadow(4px 4px 0 rgba(10, 15, 12, 0.85));
@@ -525,8 +656,8 @@ ul {
 .reveal-card.size-hero {
   width: calc(100% - 16px);
   max-width: 464px;
-  padding: 18px;
-  gap: 6px;
+  padding: 14px 18px;
+  gap: 2px;
 }
 
 /* Hero: a lit pixel ribbon along the top edge and pixel rivets in the corners. */
@@ -554,6 +685,13 @@ ul {
 
 .reveal-card.fade-in {
   animation: reveal-in 200ms ease-out both;
+}
+
+/* Motion on: a 150 ms fade-out from 5850 ms (§7.5); the removal itself is a timer, never an animation event. */
+.reveal-card.fade-out {
+  animation: none;
+  opacity: 0;
+  transition: opacity 150ms linear;
 }
 
 @keyframes reveal-in {
@@ -592,11 +730,10 @@ ul {
 }
 
 .size-hero .reveal-title {
-  font-size: 50px;
+  font-size: 46px;
 }
 
 .t-legendary { color: var(--lamp); text-shadow: 0 0 16px rgba(232, 169, 58, 0.6); }
-.t-holed { color: var(--lamp); text-shadow: 0 0 16px rgba(232, 169, 58, 0.6); }
 .t-rare { color: var(--mint); text-shadow: 0 0 14px rgba(134, 214, 180, 0.5); }
 .t-uncommon { color: var(--sky); text-shadow: 0 0 12px rgba(156, 200, 230, 0.4); }
 .t-common { color: var(--parchment); text-shadow: 0 0 10px rgba(207, 195, 166, 0.3); }
@@ -606,6 +743,7 @@ ul {
 
 .reveal-answer {
   font-size: 17px;
+  line-height: 22px;
   font-weight: 600;
   color: var(--cream);
   overflow-wrap: anywhere;
@@ -626,26 +764,36 @@ ul {
 
 .reveal-note {
   font-size: 14px;
+  line-height: 19px;
   font-weight: 600;
   color: var(--cream);
 }
 
 .reveal-share {
   font-size: 13px;
+  line-height: 18px;
   color: var(--parchment);
 }
 
 .reveal-hazard {
   font-size: 14px;
+  line-height: 19px;
   font-weight: 600;
   color: var(--cream);
 }
 
 .reveal-fact {
   font-size: 13px;
+  line-height: 17px;
   font-style: italic;
   color: var(--parchment);
   margin-top: 2px;
+  /* Clamp to 2 lines so the panel stays ≤ 232 px (§7.5). */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
 }
 
 .sparkles .spark {
@@ -679,6 +827,29 @@ ul {
 .hole-result {
   display: grid;
   gap: 2px;
+}
+
+.result-kicker-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.result-timed-note {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 700;
+  color: var(--parchment);
+}
+
+.result-last {
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--parchment);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .result-kicker {

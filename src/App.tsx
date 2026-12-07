@@ -6,89 +6,45 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type RefObject,
 } from 'react';
 import { GAME_NAME, PITCH, TAGLINE, TODAY_LINE } from './brand';
-import { animationPlan, type AnimKind } from './game/anim';
-import { SAMPLE_NOTE, kickerText, percentile, resultNote, revealCopy, statusItems, tallyText, type StatusId } from './game/display';
+import { animationPlan } from './game/anim';
 import {
-  EMPTY_ANSWER_MESSAGE,
-  currentQuestion,
-  initialState,
-  isOver,
-  lieStatus,
-  submitAnswer,
-  type GameState,
-} from './game/engine';
+  SAMPLE_NOTE,
+  kickerText,
+  percentile,
+  resultLast,
+  resultNote,
+  revealCopy,
+  statusItems,
+  tallyText,
+  type RevealCopy,
+  type StatusId,
+} from './game/display';
+import { EMPTY_ANSWER_MESSAGE, currentQuestion, isOver, lieStatus, type GameState } from './game/engine';
 import { HOLE, scoreFor } from './game/rules';
+import { REVEAL_FADE_OUT_MS, fractionLeft, nextTickAt, revealDeadline } from './game/timing';
 import { HazardLegend, HoleMap, HolePreview } from './ui/HoleMap';
-import { HEADER_MIN, HOLE_END_REVEAL_GAP, mapLayout, type MapLayout } from './ui/layout';
+import { intersects, mapLayout, yAt, type Band } from './ui/layout';
+import {
+  initialSession,
+  reducer,
+  sessionLimitMs,
+  timerDisplay,
+  type Action,
+  type TimerDisplay,
+  type UiState,
+} from './ui/session';
 
-type Phase = 'idle' | 'flying' | 'landed';
+/** The only time source (§7.9): Playwright's page.clock and Vitest fake timers both control it. */
+const now = () => performance.now();
 
-interface UiState {
-  screen: 'start' | 'play';
-  /** The engine's state: updated the moment an answer is judged (§8.1 step 1). */
-  game: GameState;
-  /** What the screen shows: the previous state until the ball lands. */
-  shown: GameState;
-  phase: Phase;
-  animKind?: AnimKind;
-  /** Bumped on every stroke, to key the flight timer and the reveal fade. */
-  flightId: number;
-  input: string;
-  /** True after an empty submit, until the next non-empty submit (§5). */
-  emptyError: boolean;
-  /** The reveal is up from landing until typing, Escape, Close or the next submit (§7.5). */
-  revealOpen: boolean;
-  /** Bumped when focus should be re-applied (start, landing, dismissal, reset). */
-  focusTick: number;
-}
-
-type Action =
-  | { type: 'start' }
-  | { type: 'input'; value: string }
-  | { type: 'submit'; motionOn: boolean }
-  | { type: 'land'; flightId: number }
-  | { type: 'dismiss' }
-  | { type: 'reset' };
-
-function fresh(screen: UiState['screen'], focusTick: number, flightId = 0): UiState {
-  const game = initialState();
-  return { screen, game, shown: game, phase: 'idle', flightId, input: '', emptyError: false, revealOpen: false, focusTick };
-}
-
-function reducer(ui: UiState, action: Action): UiState {
-  switch (action.type) {
-    case 'start':
-      return fresh('play', ui.focusTick + 1);
-    case 'reset':
-      return fresh('play', ui.focusTick + 1, ui.flightId + 1);
-    case 'input':
-      if (ui.phase === 'flying') return ui;
-      return { ...ui, input: action.value, revealOpen: false };
-    case 'dismiss':
-      return ui.revealOpen ? { ...ui, revealOpen: false, focusTick: ui.focusTick + 1 } : ui;
-    case 'submit': {
-      if (ui.phase === 'flying') return ui; // input lock (§8.1)
-      const r = submitAnswer(ui.game, ui.input);
-      if (!r.ok) return r.reason === 'empty' ? { ...ui, emptyError: true } : ui;
-      const plan = animationPlan(r.state.lastShot!.event, action.motionOn);
-      const base = { ...ui, game: r.state, emptyError: false, animKind: plan.kind, flightId: ui.flightId + 1, revealOpen: false };
-      if (plan.landMs === 0) return land(base);
-      return { ...base, phase: 'flying' };
-    }
-    case 'land':
-      if (ui.phase !== 'flying' || action.flightId !== ui.flightId) return ui;
-      return land(ui);
-  }
-}
-
-/** The landing render (§8.1 step 3): everything switches to the judged state at once. */
-function land(ui: UiState): UiState {
-  return { ...ui, shown: ui.game, phase: 'landed', input: '', revealOpen: true, focusTick: ui.focusTick + 1 };
-}
+export const TIMER_NOTE_ON = '20 seconds a question. Run out of time and it counts as a miss.';
+export const TIMER_NOTE_OFF = 'Timer off: an untimed round, not entered on the global leaderboard.';
+export const QUESTION_READY = 'Next question in a moment. Press Enter to start now.';
 
 function prefersReducedMotion(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -101,9 +57,9 @@ function useFlightClock(active: boolean, flightId: number): number {
   const [clock, setClock] = useState({ id: -1, t: 0 });
   useEffect(() => {
     if (!active) return;
-    const start = performance.now();
-    let frame = requestAnimationFrame(function tick(now) {
-      setClock({ id: flightId, t: Math.max(0, now - start) });
+    const start = now();
+    let frame = requestAnimationFrame(function tick(t) {
+      setClock({ id: flightId, t: Math.max(0, t - start) });
       frame = requestAnimationFrame(tick);
     });
     return () => cancelAnimationFrame(frame);
@@ -112,15 +68,17 @@ function useFlightClock(active: boolean, flightId: number): number {
 }
 
 export default function App() {
-  const [ui, dispatch] = useReducer(reducer, undefined, () => fresh('start', 0));
+  const [ui, dispatch] = useReducer(reducer, undefined, initialSession);
   const [motionOn, setMotionOn] = useState(() => !prefersReducedMotion());
+  // Timer setting (§7.1): chosen on the start screen, then locked for the round in the game state.
+  const [timed, setTimed] = useState(true);
 
   // Land the ball at the planned time (§8.1): 1300 ms for shots, 1000 ms for misses.
   useEffect(() => {
     if (ui.phase !== 'flying' || !ui.game.lastShot) return;
     const { landMs } = animationPlan(ui.game.lastShot.event, true);
     const id = ui.flightId;
-    const timer = window.setTimeout(() => dispatch({ type: 'land', flightId: id }), landMs);
+    const timer = window.setTimeout(() => dispatch({ type: 'land', flightId: id, now: now() }), landMs);
     return () => window.clearTimeout(timer);
   }, [ui.phase, ui.flightId, ui.game.lastShot]);
 
@@ -128,7 +86,7 @@ export default function App() {
     const next = !motionOn;
     setMotionOn(next);
     // Turning motion off mid-flight lands at once with the final values (§8.2).
-    if (!next && ui.phase === 'flying') dispatch({ type: 'land', flightId: ui.flightId });
+    if (!next && ui.phase === 'flying') dispatch({ type: 'land', flightId: ui.flightId, now: now() });
   }
 
   const motionToggle = (
@@ -143,13 +101,21 @@ export default function App() {
     </button>
   );
 
-  if (ui.screen === 'start') return <StartScreen onTeeOff={() => dispatch({ type: 'start' })} />;
+  if (ui.screen === 'start') {
+    return (
+      <StartScreen
+        timed={timed}
+        onToggleTimer={() => setTimed((v) => !v)}
+        onTeeOff={() => dispatch({ type: 'start', timed, now: now() })}
+      />
+    );
+  }
   return <PlayScreen ui={ui} dispatch={dispatch} motionOn={motionOn} motionToggle={motionToggle} />;
 }
 
-function StartScreen({ onTeeOff }: { onTeeOff: () => void }) {
+function StartScreen({ timed, onToggleTimer, onTeeOff }: { timed: boolean; onToggleTimer: () => void; onTeeOff: () => void }) {
   const teeRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => teeRef.current?.focus(), []);
+  useLayoutEffect(() => teeRef.current?.focus(), []);
   return (
     <main className="start-screen" data-testid="start-screen">
       <header className="start-head">
@@ -168,6 +134,21 @@ function StartScreen({ onTeeOff }: { onTeeOff: () => void }) {
       </header>
       <HolePreview />
       <section className="sheet start-sheet" data-testid="start-sheet" aria-label="Start">
+        <div className="timer-setting">
+          <button
+            type="button"
+            className="timer-toggle"
+            data-testid="timer-toggle"
+            aria-pressed={timed ? 'true' : 'false'}
+            aria-describedby="timer-note"
+            onClick={onToggleTimer}
+          >
+            Timer: {timed ? 'On' : 'Off'}
+          </button>
+          <p id="timer-note" className="timer-note" data-testid="timer-note">
+            {timed ? TIMER_NOTE_ON : TIMER_NOTE_OFF}
+          </p>
+        </div>
         <button type="button" className="cta tee-off" data-testid="tee-off" ref={teeRef} onClick={onTeeOff}>
           Tee off
         </button>
@@ -185,6 +166,7 @@ function StartScreen({ onTeeOff }: { onTeeOff: () => void }) {
             Your caddie hands you the shortest club that gets even a Popular answer onto the green. If no club can, you
             get the Driver.
           </p>
+          <p>Each question has 20 seconds; running out counts as a wrong answer.</p>
         </details>
       </section>
     </main>
@@ -212,6 +194,42 @@ function useScreenSize(ref: RefObject<HTMLElement | null>): { W: number; H: numb
   return size;
 }
 
+/**
+ * Runs the question clock (§3.6): re-renders at each whole-second boundary and dispatches the
+ * timeout at the limit. The chain reschedules itself inside the timer callback, so it never
+ * waits on a render; a hidden tab keeps counting (wall-clock time) and, when it comes back,
+ * an expired clock is handled at once.
+ */
+function useQuestionClock(clockStart: number | null, limitMs: number, dispatch: (a: Action) => void, motionRef: RefObject<boolean>) {
+  const [, setTick] = useState(0);
+  useLayoutEffect(() => {
+    if (clockStart === null) return;
+    let id = 0;
+    const schedule = () => {
+      const elapsed = now() - clockStart;
+      if (elapsed >= limitMs) {
+        dispatch({ type: 'timeout', motionOn: motionRef.current, now: now() });
+        return;
+      }
+      id = window.setTimeout(() => {
+        setTick((t) => t + 1);
+        schedule();
+      }, Math.max(1, clockStart + nextTickAt(limitMs, elapsed) - now()));
+    };
+    schedule();
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      dispatch({ type: 'timeout', motionOn: motionRef.current, now: now() }); // ignored unless expired
+      setTick((t) => t + 1);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearTimeout(id);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [clockStart, limitMs, dispatch, motionRef]);
+}
+
 interface PlayProps {
   ui: UiState;
   dispatch: (a: Action) => void;
@@ -227,9 +245,21 @@ const DATA_ATTR: Record<StatusId, string> = {
   'penalty-count': 'data-penalties',
 };
 
+/** Elements that act on a click themselves: a dismissing click on one keeps its own focus. */
+const CONTROL = 'button, input, select, textarea, summary, a[href], [tabindex]';
+
+interface Placement {
+  flightId: number;
+  anchor: 'top' | 'bottom';
+  hidden: Band[];
+}
+
 function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
   const screenRef = useRef<HTMLElement>(null);
+  const bandRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const hitRef = useRef<HTMLButtonElement>(null);
   const againRef = useRef<HTMLButtonElement>(null);
   const { W, H } = useScreenSize(screenRef);
   const L = useMemo(() => mapLayout(W, H), [W, H]);
@@ -241,31 +271,161 @@ function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
   const t = useFlightClock(flying && motionOn, ui.flightId);
   const flyingShot = flying ? ui.game.lastShot : null;
   const stale = flying ? ' is-stale' : '';
+  const revealUp = ui.reveal !== null && !flying;
+  const copy = revealUp && shown.lastShot ? revealCopy(shown.lastShot, shown) : null;
 
-  // Focus (§7.7): the input after Tee off, every landing, dismissal and Play again; Play again at hole end.
-  useEffect(() => {
-    if (isOver(ui.shown)) againRef.current?.focus();
-    else inputRef.current?.focus();
+  const motionRef = useRef(motionOn);
+  useLayoutEffect(() => {
+    motionRef.current = motionOn;
+  });
+  useQuestionClock(ui.clockStart, sessionLimitMs(ui), dispatch, motionRef);
+  const timer = timerDisplay(ui, now());
+
+  // Focus (§7.7). The app's own focus calls are flagged, so they never count as a user focus (§7.5 trigger 3).
+  const ownFocus = useRef(false);
+  // A layout effect, so keys typed right after Tee off, a landing or Play again already reach the input.
+  useLayoutEffect(() => {
+    if (isOver(ui.shown)) {
+      againRef.current?.focus();
+      return;
+    }
+    const input = inputRef.current;
+    if (!input || document.activeElement === input) return;
+    ownFocus.current = true;
+    input.focus();
+    ownFocus.current = false;
   }, [ui.focusTick, ui.shown]);
 
-  // Escape dismisses the reveal (§7.5).
-  const revealUp = ui.revealOpen && !flying && shown.lastShot !== null;
+  // ------------------------------------------------------------ reveal dismissal (§7.5)
+  // Bound once on the document, in the capture phase, so every trigger is seen wherever focus is.
+  // (Loop-3 bug: dismissal listened only to the input's change event and to Escape, so on desktop a
+  // key pressed after a click on the panel or the map, with focus on <body>, never reached it.)
+  const revealUpRef = useRef(revealUp);
+  useLayoutEffect(() => {
+    revealUpRef.current = revealUp;
+  });
+  const blockFocusSteal = useRef(false);
+  const swallowHitClick = useRef(false);
   useEffect(() => {
-    if (!revealUp) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') dispatch({ type: 'dismiss' });
+    const close = (focus: boolean) => dispatch({ type: 'dismiss', now: now(), focus });
+    const onKeyDown = (e: KeyboardEvent) => {
+      swallowHitClick.current = false;
+      if (!revealUpRef.current) return;
+      const target = e.target instanceof Element ? e.target : null;
+      const input = inputRef.current;
+      if (e.key === 'Escape') {
+        close(true);
+        return;
+      }
+      if (e.key === 'Enter') {
+        // In the input, the form's submit dismisses (no stroke); a focused button does its own job.
+        if (target === input || target?.closest('button, summary, a[href]')) return;
+        e.preventDefault();
+        close(true);
+        return;
+      }
+      const printable = e.key.length === 1 && !e.metaKey && !(e.ctrlKey && !e.altKey);
+      if (!printable && e.key !== 'Backspace' && e.key !== 'Delete') return;
+      if (e.key === ' ' && target?.closest('button, summary')) return; // Space activates the button
+      close(false);
+      // The character goes into the input: focus moves there before the browser inserts it.
+      if (input && document.activeElement !== input) {
+        ownFocus.current = true;
+        input.focus();
+        ownFocus.current = false;
+      }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [revealUp, dispatch]);
+    const onComposition = () => {
+      if (revealUpRef.current) close(true);
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      blockFocusSteal.current = false;
+      swallowHitClick.current = false;
+      if (!revealUpRef.current) return;
+      const target = e.target instanceof Element ? e.target : null;
+      if (target && panelRef.current?.contains(target)) return; // inside the panel: nothing (Close handles itself)
+      const control = target?.closest(CONTROL) ?? null;
+      if (control && control === hitRef.current) {
+        // Hit = Enter: dismiss only, no stroke and no error; typing continues in the input.
+        swallowHitClick.current = true;
+        blockFocusSteal.current = true;
+        close(true);
+      } else if (control) {
+        close(false); // the input takes focus itself; another control keeps it and does its job
+      } else {
+        blockFocusSteal.current = true; // map, header text, sheet: focus stays in (or returns to) the input
+        close(true);
+      }
+    };
+    const onMouseDown = (e: MouseEvent) => {
+      if (!blockFocusSteal.current) return;
+      blockFocusSteal.current = false;
+      e.preventDefault();
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    document.addEventListener('compositionstart', onComposition, true);
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('mousedown', onMouseDown, true);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown, true);
+      document.removeEventListener('compositionstart', onComposition, true);
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('mousedown', onMouseDown, true);
+    };
+  }, [dispatch]);
+
+  // The 6 s auto-dismiss (paused while hovered or focused), with a 150 ms fade-out when motion is on.
+  const deadline = ui.reveal && !flying ? revealDeadline(ui.reveal) : null;
+  const [fadingFor, setFadingFor] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    if (deadline === null) return;
+    const expire = window.setTimeout(() => dispatch({ type: 'revealExpire', now: now() }), Math.max(0, deadline - now()));
+    const fade = motionOn ? window.setTimeout(() => setFadingFor(deadline), Math.max(0, deadline - REVEAL_FADE_OUT_MS - now())) : 0;
+    return () => {
+      window.clearTimeout(expire);
+      window.clearTimeout(fade);
+    };
+  }, [deadline, motionOn, dispatch]);
+  const fading = motionOn && deadline !== null && fadingFor === deadline;
+
+  // Placement (§7.5): the half of the band away from the ball; hide the plates the panel would cut through.
+  const [place, setPlace] = useState<Placement>({ flightId: -1, anchor: 'top', hidden: [] });
+  useLayoutEffect(() => {
+    const band = bandRef.current;
+    const panel = panelRef.current;
+    if (!copy || !band || !panel) return;
+    const bandTop = band.offsetTop;
+    const bandBottom = bandTop + band.offsetHeight;
+    const ballY = yAt(L, shown.remaining);
+    const anchor = ballY > (bandTop + bandBottom) / 2 ? 'top' : 'bottom';
+    const h = panel.offsetHeight; // layout size, unaffected by the fade-in transform
+    const top = anchor === 'top' ? bandTop + 8 : bandBottom - 8 - h;
+    const zone = { x: 0, y: top - 8, w: L.W, h: h + 16 };
+    const hidden = L.labels.filter((l) => intersects(l.rect, zone)).map((l) => l.band);
+    setPlace((p) =>
+      p.flightId === ui.flightId && p.anchor === anchor && p.hidden.join() === hidden.join() ? p : { flightId: ui.flightId, anchor, hidden },
+    );
+  }, [copy, L, shown.remaining, ui.flightId]);
+  const placement = copy && place.flightId === ui.flightId ? place : null;
+  const anchor = placement?.anchor ?? 'top';
 
   function onSubmit(e: FormEvent) {
     e.preventDefault();
-    dispatch({ type: 'submit', motionOn });
+    dispatch({ type: 'submit', motionOn, now: now() });
   }
 
+  function onHitClick(e: ReactMouseEvent) {
+    // The pointerdown on Hit already dismissed the reveal; its click must not also submit.
+    if (swallowHitClick.current) {
+      swallowHitClick.current = false;
+      e.preventDefault();
+    }
+  }
+
+  const describedBy = [timer ? 'timer-desc' : null, ui.emptyError ? 'answer-error' : null].filter(Boolean).join(' ') || undefined;
+
   return (
-    <main className="play-screen" data-testid="play-screen" ref={screenRef}>
+    <main className="play-screen" data-testid="play-screen" data-timed={shown.timed ? 'true' : 'false'} ref={screenRef}>
       <HoleMap
         L={L}
         lie={lieStatus(shown).id}
@@ -281,199 +441,301 @@ function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
             : null
         }
       />
-      <HazardLegend L={L} />
+      <HazardLegend L={L} hidden={placement?.hidden ?? []} />
 
       <div className="play-ui">
-      <header className="play-header" data-testid="play-header">
-        <div className="header-row">
-          <h1 className="wordmark wordmark-small" data-testid="wordmark">
-            {GAME_NAME}
-          </h1>
-          {motionToggle}
-        </div>
-        <p className="hole-line">
-          <span data-testid="hole-name">
-            {HOLE.course} — Hole {HOLE.number}, {HOLE.name}
-          </span>
-          <span className="hole-facts">
-            <span data-testid="hole-par" data-par={HOLE.par}>
-              Par {HOLE.par}
+        <header className="play-header" data-testid="play-header">
+          <div className="header-row">
+            <h1 className="wordmark wordmark-small" data-testid="wordmark">
+              {GAME_NAME}
+            </h1>
+            {motionToggle}
+          </div>
+          <p className="hole-line">
+            <span data-testid="hole-name">
+              {HOLE.course} — Hole {HOLE.number}, {HOLE.name}
             </span>
-            <span aria-hidden="true"> · </span>
-            <span data-testid="hole-yardage">{HOLE.yardage} yds</span>
-          </span>
-        </p>
-        <ul className="status-row" data-testid="status-row" aria-label="Hole status">
-          {statusItems(shown).map((item) => (
-            <li key={item.id} data-testid={item.id} {...{ [DATA_ATTR[item.id]]: item.data }} hidden={item.hidden}>
-              {item.text}
-            </li>
-          ))}
-        </ul>
-      </header>
+            <span className="hole-facts">
+              <span data-testid="hole-par" data-par={HOLE.par}>
+                Par {HOLE.par}
+              </span>
+              <span aria-hidden="true"> · </span>
+              <span data-testid="hole-yardage">{HOLE.yardage} yds</span>
+            </span>
+          </p>
+          <ul className="status-row" data-testid="status-row" aria-label="Hole status">
+            {statusItems(shown).map((item) => (
+              <li key={item.id} data-testid={item.id} {...{ [DATA_ATTR[item.id]]: item.data }} hidden={item.hidden}>
+                {item.text}
+              </li>
+            ))}
+          </ul>
+        </header>
 
-      {/* The band between header and sheet: the hole shows through; the reveal sits here (§7.5). */}
-      <div className="play-band">
-        <div className="header-fade" aria-hidden="true" />
-        {revealUp && shown.lastShot && (
-          <RevealLayer key={ui.flightId} L={L} game={shown} animate={motionOn} onClose={() => dispatch({ type: 'dismiss' })} />
-        )}
-      </div>
-
-      <section className="play-sheet" data-testid="play-sheet" aria-label="Your shot">
-        <p
-          className={`shot-result${stale}`}
-          data-testid="shot-result"
-          role="status"
-          aria-live="polite"
-          data-tier={shown.lastShot?.tier}
-          data-correct={shown.lastShot ? String(shown.lastShot.correct) : undefined}
-          data-distance={shown.lastShot?.moved}
-          data-nominal={shown.lastShot?.nominal}
-        >
-          {shown.lastShot?.message ?? ''}
-        </p>
-        {over ? (
-          <ResultPanel game={shown} againRef={againRef} onAgain={() => dispatch({ type: 'reset' })} />
-        ) : (
-          <section className="question-card" data-testid="question-card" aria-labelledby="question-kicker">
-            <div className="kicker-row">
-              <h2 id="question-kicker" className={`question-kicker${stale}`} data-testid="question-kicker">
-                {kickerText(shown)}
-              </h2>
-              {shown.lie === 'bunker' && (
-                <p className={`bunker-attempt${stale}`} data-testid="bunker-attempt" data-attempt={shown.bunkerAttempt}>
-                  Escape attempt {shown.bunkerAttempt} of 2
-                </p>
-              )}
-            </div>
-            <form className="answer-form" onSubmit={onSubmit} noValidate>
-              {current && (
-                <label
-                  htmlFor="answer"
-                  className="question-prompt"
-                  data-testid="question-prompt"
-                  data-question-id={current.question.id}
-                  data-question-kind={current.kind}
-                >
-                  {current.question.prompt}
-                </label>
-              )}
-              <div className="input-row">
-                <input
-                  id="answer"
-                  ref={inputRef}
-                  data-testid="answer-input"
-                  type="text"
-                  autoComplete="off"
-                  autoCapitalize="off"
-                  spellCheck={false}
-                  enterKeyHint="go"
-                  placeholder="Your answer"
-                  value={ui.input}
-                  readOnly={flying}
-                  onChange={(e) => dispatch({ type: 'input', value: e.target.value })}
-                  aria-invalid={ui.emptyError ? 'true' : 'false'}
-                  aria-describedby={ui.emptyError ? 'answer-error' : undefined}
+        {/* The band between header and sheet: the hole shows through; the reveal sits here (§7.5). */}
+        <div className="play-band" ref={bandRef}>
+          <div className="header-fade" aria-hidden="true" />
+          {copy && (
+            <div key={ui.flightId} className={`reveal-layer anchor-${anchor}${copy.size === 'hero' ? ' hero' : ''}`}>
+              <section
+                ref={panelRef}
+                className={`reveal-card size-${copy.size} tone-${copy.tone}${motionOn ? ' fade-in' : ''}${fading ? ' fade-out' : ''}`}
+                data-testid="reveal-card"
+                data-tier={copy.tier}
+                data-correct={String(copy.correct)}
+                data-timeout={String(copy.timeout)}
+                data-size={copy.size}
+                data-anchor={anchor}
+                data-dismiss-paused={ui.reveal?.runningSince === null ? 'true' : 'false'}
+                aria-label="Last shot"
+                // A click inside the panel does nothing, and must not take focus from the input.
+                onMouseDown={(e) => e.preventDefault()}
+                onPointerEnter={(e) => {
+                  if (e.pointerType !== 'touch') dispatch({ type: 'revealHover', on: true, now: now() });
+                }}
+                onPointerLeave={(e) => {
+                  if (e.pointerType !== 'touch') dispatch({ type: 'revealHover', on: false, now: now() });
+                }}
+                onFocus={() => dispatch({ type: 'revealFocus', on: true, now: now() })}
+                onBlur={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) dispatch({ type: 'revealFocus', on: false, now: now() });
+                }}
+              >
+                <RevealContent
+                  copy={copy}
+                  sparkles={shown.lastShot?.tier === 'legendary' && motionOn}
+                  onClose={() => dispatch({ type: 'dismiss', now: now(), focus: true })}
                 />
-                <button type="submit" className="cta hit" data-testid="answer-submit" aria-disabled={flying ? 'true' : undefined}>
-                  {flying ? 'Flying…' : 'Hit'}
-                </button>
+              </section>
+            </div>
+          )}
+        </div>
+
+        <section className="play-sheet" data-testid="play-sheet" aria-label="Your shot">
+          {flying && motionOn && (
+            <p className="flight-note" data-testid="flight-note" aria-hidden="true">
+              Playing the shot…
+            </p>
+          )}
+          <p
+            className={`shot-result${stale}`}
+            data-testid="shot-result"
+            role="status"
+            aria-live="polite"
+            data-tier={shown.lastShot?.tier}
+            data-correct={shown.lastShot ? String(shown.lastShot.correct) : undefined}
+            data-timeout={shown.lastShot ? String(shown.lastShot.timeout) : undefined}
+            data-distance={shown.lastShot?.moved}
+            data-nominal={shown.lastShot?.nominal}
+          >
+            {shown.lastShot?.message ?? ''}
+          </p>
+          {over ? (
+            <ResultPanel game={shown} againRef={againRef} onAgain={() => dispatch({ type: 'reset', now: now() })} />
+          ) : (
+            <section className="question-card" data-testid="question-card" aria-labelledby="question-kicker">
+              <div className="kicker-row">
+                <h2 id="question-kicker" className={`question-kicker${stale}`} data-testid="question-kicker">
+                  {kickerText(shown)}
+                </h2>
+                {shown.lie === 'bunker' && (
+                  <p className={`bunker-attempt${stale}`} data-testid="bunker-attempt" data-attempt={shown.bunkerAttempt}>
+                    Escape attempt {shown.bunkerAttempt} of 2
+                  </p>
+                )}
+                {timer?.warningText && (
+                  <p className={`timer-warning w${timer.warning}`} data-testid="timer-warning">
+                    {timer.warningText}
+                  </p>
+                )}
+                {!shown.timed && (
+                  <p className="untimed-tag" data-testid="untimed-tag">
+                    Untimed
+                  </p>
+                )}
               </div>
-              {ui.emptyError && (
-                <p id="answer-error" className="error" data-testid="answer-error">
-                  {EMPTY_ANSWER_MESSAGE}
-                </p>
+              <form className="answer-form" onSubmit={onSubmit} noValidate>
+                {revealUp ? (
+                  <label htmlFor="answer" className="question-prompt question-ready" data-testid="question-ready">
+                    {QUESTION_READY}
+                  </label>
+                ) : (
+                  current && (
+                    <label
+                      htmlFor="answer"
+                      className="question-prompt"
+                      data-testid="question-prompt"
+                      data-question-id={current.question.id}
+                      data-question-kind={current.kind}
+                    >
+                      {current.question.prompt}
+                    </label>
+                  )
+                )}
+                <div className="input-row">
+                  <input
+                    id="answer"
+                    ref={inputRef}
+                    data-testid="answer-input"
+                    type="text"
+                    autoComplete="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                    enterKeyHint="go"
+                    placeholder="Your answer"
+                    value={ui.input}
+                    readOnly={flying}
+                    onChange={(e) => dispatch({ type: 'input', value: e.target.value })}
+                    onFocus={() => {
+                      // A user focus (Tab, Shift+Tab, click, tap) dismisses the reveal (§7.5 trigger 3).
+                      if (!ownFocus.current && revealUpRef.current) dispatch({ type: 'dismiss', now: now(), focus: false });
+                    }}
+                    aria-invalid={ui.emptyError ? 'true' : 'false'}
+                    aria-describedby={describedBy}
+                  />
+                  {timer && <QuestionTimer timer={timer} clockStart={ui.clockStart} smooth={motionOn} />}
+                  <button
+                    type="submit"
+                    ref={hitRef}
+                    className="cta hit"
+                    data-testid="answer-submit"
+                    aria-disabled={flying ? 'true' : undefined}
+                    onClick={onHitClick}
+                  >
+                    {flying ? 'Flying…' : 'Hit'}
+                  </button>
+                </div>
+                {ui.emptyError && (
+                  <p id="answer-error" className="error" data-testid="answer-error">
+                    {EMPTY_ANSWER_MESSAGE}
+                  </p>
+                )}
+              </form>
+              {timer && (
+                <>
+                  <p id="timer-desc" className="sr-only" data-testid="timer-desc">
+                    20 seconds per question.
+                  </p>
+                  <p className="sr-only" data-testid="timer-announce" role="status" aria-live="polite">
+                    {timer.announce}
+                  </p>
+                </>
               )}
-            </form>
-          </section>
-        )}
-      </section>
+            </section>
+          )}
+        </section>
       </div>
     </main>
   );
 }
 
-interface RevealProps {
-  L: MapLayout;
-  game: GameState;
-  animate: boolean;
-  onClose: () => void;
+const RING_R = 20;
+const RING_C = 2 * Math.PI * RING_R;
+const ringOffset = (frac: number) => String(-(1 - frac) * RING_C);
+
+/**
+ * The countdown ring between the input and Hit (§7.9). The arc empties clockwise from 12 o'clock:
+ * it drains smoothly on animation frames with motion on, and steps with the number otherwise.
+ */
+function QuestionTimer({ timer, clockStart, smooth }: { timer: TimerDisplay; clockStart: number | null; smooth: boolean }) {
+  const arcRef = useRef<SVGCircleElement>(null);
+  const live = smooth && clockStart !== null && (timer.state === 'running' || timer.state === 'warning');
+  const { limitMs } = timer;
+  useEffect(() => {
+    if (!live || clockStart === null) return;
+    let frame = requestAnimationFrame(function tick() {
+      arcRef.current?.setAttribute('stroke-dashoffset', ringOffset(fractionLeft(limitMs, now() - clockStart)));
+      frame = requestAnimationFrame(tick);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [live, clockStart, limitMs]);
+  const frac = live && clockStart !== null ? fractionLeft(limitMs, now() - clockStart) : timer.fraction;
+  const tone = timer.state === 'expired' || timer.warning === 5 ? 'error' : timer.warning === 10 ? 'lamp' : 'mint';
+  const warned = timer.state === 'warning' || timer.state === 'expired';
+  return (
+    <div
+      className={`question-timer tone-${tone}`}
+      data-testid="question-timer"
+      data-time-left={timer.secondsLeft}
+      data-time-limit={limitMs / 1000}
+      data-timer-state={timer.state}
+      data-warning={warned && timer.warning !== null ? timer.warning : undefined}
+    >
+      <svg className="timer-ring" width="44" height="44" viewBox="0 0 44 44" aria-hidden="true" focusable="false">
+        <circle className="timer-track" cx="22" cy="22" r={RING_R} />
+        <circle
+          ref={arcRef}
+          className="timer-arc"
+          data-testid="timer-arc"
+          cx="22"
+          cy="22"
+          r={RING_R}
+          strokeDasharray={`${RING_C} ${RING_C}`}
+          strokeDashoffset={ringOffset(frac)}
+          transform="rotate(-90 22 22)"
+        />
+      </svg>
+      <span className="timer-label" data-testid="timer-label" aria-hidden="true">
+        {timer.secondsLeft}
+      </span>
+    </div>
+  );
 }
 
-/** The reveal over the map, between the header and the sheet (§7.5). It never takes focus. */
-function RevealLayer({ L, game, animate, onClose }: RevealProps) {
-  const shot = game.lastShot!;
-  const r = revealCopy(shot, game);
-  const hero = r.size === 'hero';
-  // At hole end the panel's top clears the cup by ≥ 40 px (the band starts at the header's
-  // bottom, which is ≥ HEADER_MIN), and its bottom clears the sheet by ≥ 8 px (CSS padding).
-  const top = r.holeOut ? Math.max(8, Math.round(L.pinY) + HOLE_END_REVEAL_GAP - HEADER_MIN) : 8;
-  // On a hole-out the scrim starts just above the panel, so the lit green, flag and Holed tag stay bright.
-  const scrim = r.holeOut
-    ? { background: `linear-gradient(rgba(15, 23, 19, 0) ${top - 20}px, rgba(15, 23, 19, 0.7) ${top - 4}px)` }
-    : undefined;
+function RevealContent({ copy, sparkles, onClose }: { copy: RevealCopy; sparkles: boolean; onClose: () => void }) {
   return (
-    <div className={`reveal-layer${hero ? ' hero' : ''}${r.holeOut ? ' hole-out' : ''}`} style={{ paddingTop: top, ...scrim }}>
-      <section
-        className={`reveal-card size-${r.size} tone-${r.tone}${animate ? ' fade-in' : ''}`}
-        data-testid="reveal-card"
-        data-tier={r.tier}
-        data-correct={String(r.correct)}
-        data-size={r.size}
-        data-hole-out={r.holeOut ? 'true' : undefined}
-        aria-label="Last shot"
+    <>
+      <button
+        type="button"
+        className="reveal-dismiss"
+        data-testid="reveal-dismiss"
+        onPointerDown={(e) => e.preventDefault()}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={onClose}
       >
-        <button
-          type="button"
-          className="reveal-dismiss"
-          data-testid="reveal-dismiss"
-          onPointerDown={(e) => e.preventDefault()}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={onClose}
-        >
-          Close
-        </button>
-        {shot.tier === 'legendary' && animate && (
-          <span className="sparkles" aria-hidden="true">
-            {[0, 1, 2, 3, 4, 5].map((i) => (
-              <i key={i} className={`spark s${i}`} />
-            ))}
-          </span>
-        )}
-        <p className={`reveal-title t-${r.tone}`} data-testid="reveal-title">
-          {r.title}
-        </p>
+        Close
+      </button>
+      {sparkles && (
+        <span className="sparkles" aria-hidden="true">
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <i key={i} className={`spark s${i}`} />
+          ))}
+        </span>
+      )}
+      <p className={`reveal-title t-${copy.tone}`} data-testid="reveal-title">
+        {copy.title}
+      </p>
+      {copy.answer && (
         <p className="reveal-answer" data-testid="reveal-answer">
-          {r.answer}
+          {copy.answer}
         </p>
-        {r.yards && (
-          <p className="reveal-yards" data-testid="reveal-yards">
-            {r.yards}
-          </p>
-        )}
-        {r.note && (
-          <p className="reveal-note" data-testid="reveal-note">
-            {r.note}
-          </p>
-        )}
-        {r.share && (
-          <p className="reveal-share" data-testid="reveal-share">
-            {r.share}
-          </p>
-        )}
-        {r.hazard && (
-          <p className="reveal-hazard" data-testid="reveal-hazard">
-            {r.hazard}
-          </p>
-        )}
-        {r.fact && (
-          <p className="reveal-fact" data-testid="reveal-fact">
-            {r.fact}
-          </p>
-        )}
-      </section>
-    </div>
+      )}
+      {copy.yards && (
+        <p className="reveal-yards" data-testid="reveal-yards">
+          {copy.yards}
+        </p>
+      )}
+      {copy.note && (
+        <p className="reveal-note" data-testid="reveal-note">
+          {copy.note}
+        </p>
+      )}
+      {copy.share && (
+        <p className="reveal-share" data-testid="reveal-share">
+          {copy.share}
+        </p>
+      )}
+      {copy.hazard && (
+        <p className="reveal-hazard" data-testid="reveal-hazard">
+          {copy.hazard}
+        </p>
+      )}
+      {copy.fact && (
+        <p className="reveal-fact" data-testid="reveal-fact">
+          {copy.fact}
+        </p>
+      )}
+    </>
   );
 }
 
@@ -488,6 +750,7 @@ function ResultPanel({
 }) {
   const score = scoreFor(game.strokes, game.pickedUp);
   const note = resultNote(game.correct, game.answered, game.strokes);
+  const lastLine = resultLast(game);
   return (
     <section
       className="hole-result"
@@ -497,11 +760,20 @@ function ResultPanel({
       data-vs-par={score.vsPar}
       data-label={score.label}
       data-picked-up={game.pickedUp ? 'true' : 'false'}
+      data-timeouts={game.timeouts}
+      data-timed={game.timed ? 'true' : 'false'}
       aria-labelledby="result-kicker"
     >
-      <h2 id="result-kicker" className="result-kicker" data-testid="result-kicker">
-        Hole complete
-      </h2>
+      <div className="result-kicker-row">
+        <h2 id="result-kicker" className="result-kicker" data-testid="result-kicker">
+          Hole complete
+        </h2>
+        {!game.timed && (
+          <p className="result-timed-note" data-testid="result-timed-note">
+            Untimed round
+          </p>
+        )}
+      </div>
       <p className="answer-tally" data-testid="answer-tally" data-correct={game.correct} data-answered={game.answered}>
         {tallyText(game.correct, game.answered)}
       </p>
@@ -521,6 +793,11 @@ function ResultPanel({
           </p>
         </div>
       </div>
+      {lastLine && (
+        <p className="result-last" data-testid="result-last">
+          {lastLine}
+        </p>
+      )}
       {note && (
         <p className="result-note" data-testid="result-note">
           {note}

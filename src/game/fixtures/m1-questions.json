@@ -592,7 +592,7 @@
     },
     {
       "id": "m1-first-20-elements",
-      "prompt": "Name one of the first 20 chemical elements (hydrogen to calcium).",
+      "prompt": "Name one of the first 20 chemical elements (atomic numbers 1 to 20).",
       "status": "verified",
       "players": 1000,
       "answers": [

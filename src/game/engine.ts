@@ -57,6 +57,8 @@ export interface ShotResult {
   players?: number;
   message: string;
   pickedUp: boolean;
+  /** True when the question timed out (§3.6): `data-timeout`. Nothing was submitted, so `answer` is ''. */
+  timeout: boolean;
 }
 
 export interface GameState {
@@ -76,11 +78,15 @@ export interface GameState {
   holed: boolean;
   pickedUp: boolean;
   lastShot: ShotResult | null;
+  /** The round's timer setting (§3.6): false = an untimed round. Chosen before Tee off and kept by Play again. */
+  timed: boolean;
+  /** Questions that timed out this hole (`hole-result[data-timeouts]`). */
+  timeouts: number;
 }
 
 export type Outcome =
   | { kind: 'correct'; tier: TierId; count?: number; players?: number; answer?: string; fact?: string }
-  | { kind: 'wrong'; answer?: string };
+  | { kind: 'wrong'; answer?: string; timeout?: boolean };
 
 export type CurrentQuestion =
   | { kind: 'main'; question: MainQuestion }
@@ -99,10 +105,13 @@ export const START_STATE: GameState = Object.freeze({
   holed: false,
   pickedUp: false,
   lastShot: null,
+  timed: true,
+  timeouts: 0,
 }) as GameState;
 
-export function initialState(): GameState {
-  return { ...START_STATE };
+/** The start of a hole. `timed` defaults to true (Timer: On, §3.6). */
+export function initialState(opts: { timed?: boolean } = {}): GameState {
+  return { ...START_STATE, timed: opts.timed ?? true };
 }
 
 export function isOver(state: GameState): boolean {
@@ -132,20 +141,34 @@ export function currentQuestion(state: GameState, bank: QuestionBank = defaultBa
   return question ? { kind: 'main', question } : null;
 }
 
-type ShotDraft = Omit<ShotResult, 'pickedUp' | 'stroke' | 'message' | 'from' | 'to' | 'correct'> & { body: string };
+type ShotDraft = Omit<ShotResult, 'pickedUp' | 'stroke' | 'message' | 'from' | 'to' | 'correct' | 'timeout'> & { body: string };
+
+/** "Time's up. " replaces "Not accepted. ", or is put in front of the two escape texts (§7.4). */
+export function timeoutBody(body: string): string {
+  const NA = 'Not accepted. ';
+  return `Time's up. ${body.startsWith(NA) ? body.slice(NA.length) : body}`;
+}
 
 /** Finish a stroke: stroke prefix, tallies and the pickup cap (§3.5, §7.4). */
-function finish(before: GameState, after: GameState, correct: boolean, shot: ShotDraft): GameState {
+function finish(before: GameState, after: GameState, correct: boolean, shot: ShotDraft, timeout = false): GameState {
   const stroke = before.strokes + 1;
-  const { body, ...rest } = shot;
+  const { body: plain, ...rest } = shot;
+  const body = timeout ? timeoutBody(plain) : plain;
   const base = {
     ...rest,
+    ...(timeout ? { answer: '' } : {}),
     correct,
+    timeout,
     stroke,
     from: before.remaining,
     to: after.holed ? 0 : after.remaining,
   };
-  const tallied: GameState = { ...after, answered: before.answered + 1, correct: before.correct + (correct ? 1 : 0) };
+  const tallied: GameState = {
+    ...after,
+    answered: before.answered + 1,
+    correct: before.correct + (correct ? 1 : 0),
+    timeouts: before.timeouts + (timeout ? 1 : 0),
+  };
   if (!tallied.holed && tallied.strokes >= PICKUP_STROKES) {
     // The score is capped at 9 even when a water penalty would take it to 10 (§3.5).
     return {
@@ -204,32 +227,34 @@ export function applyOutcome(state: GameState, outcome: Outcome): GameState {
   }
 
   const miss = { tier: 'miss' as const, moved: 0, nominal: 0, answer: outcome.answer ?? '' };
+  const to = outcome.timeout === true;
   switch (hazardAt(r)) {
     case 'rough':
       return finish(state, { ...next, lie: 'rough' }, false, {
         event: 'wrong-rough',
         ...miss,
         body: `Not accepted. In the rough: next shot at 70%. ${r} yds to pin.`,
-      });
+      }, to);
     case 'water':
       return finish(
         state,
         { ...next, strokes: next.strokes + 1, penalties: next.penalties + 1, lie: 'fairway' },
         false,
         { event: 'wrong-water', ...miss, body: `Not accepted. In the water: 1 penalty stroke, ball dropped. ${r} yds to pin.` },
+        to,
       );
     case 'bunker':
       return finish(state, { ...next, lie: 'bunker', bunkerAttempt: 1 }, false, {
         event: 'wrong-bunker',
         ...miss,
         body: `Not accepted. In the bunker: answer the escape question. ${r} yds to pin.`,
-      });
+      }, to);
     case 'none':
       return finish(state, { ...next, lie: 'green' }, false, {
         event: 'wrong-putt',
         ...miss,
         body: `Not accepted. Missed putt. ${r} yds to pin.`,
-      });
+      }, to);
   }
 }
 
@@ -249,18 +274,19 @@ function applyEscape(state: GameState, outcome: Outcome): GameState {
     });
   }
   const fail = { tier: 'escape' as const, moved: 0, nominal: 0, answer };
+  const to = outcome.kind === 'wrong' && outcome.timeout === true;
   if (state.bunkerAttempt < BUNKER_MAX_ATTEMPTS) {
     return finish(state, { ...next, bunkerAttempt: state.bunkerAttempt + 1 }, false, {
       event: 'escape-wrong-1',
       ...fail,
       body: 'Still in the bunker. One more escape attempt.',
-    });
+    }, to);
   }
   return finish(state, { ...next, lie: 'fairway', bunkerAttempt: 0 }, false, {
     event: 'escape-wrong-2',
     ...fail,
     body: `Ball dropped out of the bunker. ${state.remaining} yds to pin, Fairway.`,
-  });
+  }, to);
 }
 
 export type SubmitResult = { ok: true; state: GameState } | { ok: false; reason: 'empty' | 'over'; state: GameState };
@@ -289,4 +315,23 @@ export function submitAnswer(state: GameState, input: string, bank: QuestionBank
       fact: match.fact,
     }),
   };
+}
+
+export type TimeoutResult = { ok: true; state: GameState } | { ok: false; reason: 'untimed' | 'over'; state: GameState };
+
+/**
+ * The question ran out of time (§3.6, §8.3): exactly the transition of a wrong answer in this
+ * state (hazard, penalty, missed putt, failed escape, pickup), with `lastShot.timeout = true`,
+ * the §7.4 "Time's up." text and no submitted text. Rejected, with no state change, in an
+ * untimed round or once the hole is over.
+ */
+export function timeoutAnswer(state: GameState): TimeoutResult {
+  if (!state.timed) return { ok: false, reason: 'untimed', state };
+  if (isOver(state)) return { ok: false, reason: 'over', state };
+  return { ok: true, state: applyOutcome(state, { kind: 'wrong', timeout: true }) };
+}
+
+/** Play again (§7.6): a fresh hole with the same timer setting. */
+export function restart(state: GameState): GameState {
+  return initialState({ timed: state.timed });
 }

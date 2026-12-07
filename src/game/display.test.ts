@@ -4,6 +4,7 @@ import {
   FRAMING,
   pct,
   percentile,
+  resultLast,
   resultNote,
   revealCopy,
   statusItems,
@@ -11,7 +12,7 @@ import {
   visibleStatus,
   type RevealCopy,
 } from './display';
-import { applyOutcome, initialState, submitAnswer, type GameState } from './engine';
+import { applyOutcome, initialState, submitAnswer, timeoutAnswer, type GameState } from './engine';
 import { answersOfTier, defaultBank } from './questions';
 import { TIERS } from './rules';
 import type { TierId } from './types';
@@ -33,6 +34,12 @@ const last = <T,>(xs: T[]) => xs[xs.length - 1];
 /** First answer in file order with the tier, on main question index i (§10). */
 const ans = (i: number, tier: TierId) => answersOfTier(defaultBank.main[i], tier)[0].text;
 const reveal = (s: GameState) => revealCopy(s.lastShot!, s);
+/** The question timed out in state s (§3.6). */
+const timedOut = (s: GameState) => {
+  const r = timeoutAnswer(s);
+  if (!r.ok) throw new Error(r.reason);
+  return r.state;
+};
 
 // The §10 routes, as typed answers.
 const BIRDIE = [ans(0, 'rare'), ans(1, 'uncommon'), ans(2, 'popular')];
@@ -46,6 +53,11 @@ describe('display helpers (§7.5, §7.6)', () => {
     const s = last(play(BOGEY));
     expect(s).toMatchObject({ holed: true, strokes: 5, correct: 4, answered: 5 });
     expect(tallyText(s.correct, s.answered)).toBe('4 of 5 correct');
+    // §10.5: Rare, timeout (water), Uncommon, Popular putt → 3 of 4 (the timeout counts in M).
+    const afterTimeout = timedOut(play([ans(0, 'rare')])[0]);
+    const t = last(play([ans(2, 'uncommon'), ans(3, 'popular')], afterTimeout));
+    expect(t).toMatchObject({ holed: true, strokes: 5, penalties: 1, correct: 3, answered: 4, timeouts: 1 });
+    expect(tallyText(t.correct, t.answered)).toBe('3 of 4 correct');
     expect(resultNote(3, 3, 3)).toBe('Every answer right.');
     expect(resultNote(4, 4, 4)).toBe('Every answer right.');
     expect(resultNote(6, 6, 6)).toBe('Every answer right. Rarer picks fly further.');
@@ -142,12 +154,13 @@ describe('reveal copy helper (§7.5)', () => {
   /** Every reveal output string, for the "+0 yds" check. */
   const strings = (r: RevealCopy) => Object.values(r).filter((v): v is string => typeof v === 'string');
 
-  it('AC35: titles, framing lines, hole-out titles, escapes, misses and sizes reproduce §7.5; no reveal ever shows "+0 yds"', () => {
+  it('AC35: titles, framing lines, escapes, misses, timeouts and sizes reproduce §7.5; no reveal at hole end; result-last; never "+0 yds"', () => {
     const seen: RevealCopy[] = [];
     const take = (s: GameState) => {
       const r = reveal(s);
-      seen.push(r);
-      return r;
+      expect(r).not.toBeNull();
+      seen.push(r!);
+      return r!;
     };
 
     // Correct full shots, one per tier, from the tee (question 1).
@@ -161,8 +174,8 @@ describe('reveal copy helper (§7.5)', () => {
         tone: tier,
         tier,
         correct: true,
+        timeout: false,
         size: sizes[tier],
-        holeOut: false,
         note: FRAMING[tier],
         answer: `“${ans(0, tier)}”`,
         yards: `+${s.lastShot!.moved} yds`,
@@ -180,8 +193,8 @@ describe('reveal copy helper (§7.5)', () => {
     // The birdie route's first stroke (Mayo, 2.6%), and the Offaly fact.
     expect(take(play(BIRDIE)[0])).toEqual({
       size: 'hero',
-      holeOut: false,
       correct: true,
+      timeout: false,
       tier: 'rare',
       tone: 'rare',
       title: 'Rare',
@@ -192,50 +205,68 @@ describe('reveal copy helper (§7.5)', () => {
     });
     expect(take(last(play(['offaly'])))).toMatchObject({ title: 'Legendary', answer: '“Offaly”', fact: "Offaly was known as King's County until 1922." });
 
-    // Hole-outs: Birdie! (3), Par! (4), Holed! (5 and 9).
-    const birdie = take(last(play(BIRDIE)));
-    expect(birdie).toMatchObject({ size: 'hero', holeOut: true, title: 'Birdie!', note: 'Popular answer, holed in 3.', yards: 'Putt 20 yds', tier: 'popular', correct: true });
-    expect(birdie.share).toBe('41.0% of players gave this answer');
-    expect(take(last(play(PAR)))).toMatchObject({ size: 'hero', holeOut: true, title: 'Par!', note: 'Popular answer, holed in 4.', yards: 'Putt 3 yds' });
-    expect(take(last(play(BOGEY)))).toMatchObject({ size: 'hero', holeOut: true, title: 'Holed!', note: 'Popular answer, holed in 5.', yards: 'Putt 26 yds' });
+    // v4: a stroke that ends the hole has no reveal (one finished screen), holed or picked up.
+    for (const route of [BIRDIE, PAR, BOGEY, Array(9).fill('xyzzy')]) expect(reveal(last(play(route)))).toBeNull();
     const nine = applyOutcome({ ...initialState(), remaining: 20, lie: 'green', strokes: 8, mainIndex: 8 }, { kind: 'correct', tier: 'common', answer: 'Ukraine' });
-    expect(take(nine)).toMatchObject({ size: 'hero', holeOut: true, title: 'Holed!', note: 'Common answer, holed in 9.' });
+    expect(reveal(nine)).toBeNull();
+
+    // result-last (§7.6): the holing putt; none for a pickup.
+    expect(resultLast(last(play(BIRDIE)))).toBe('Last putt: “France”, Popular answer, 20 yds.');
+    expect(resultLast(last(play(PAR)))).toBe('Last putt: “Alpha”, Popular answer, 3 yds.');
+    expect(resultLast(last(play(BOGEY)))).toBe('Last putt: “Alpha”, Popular answer, 26 yds.');
+    expect(resultLast(nine)).toBe('Last putt: “Ukraine”, Common answer, 20 yds.');
+    expect(resultLast(last(play(Array(9).fill('xyzzy'))))).toBeNull();
+    expect(resultLast(play(BIRDIE)[0])).toBeNull();
 
     // Escapes.
     const inBunker = last(play([ans(0, 'legendary'), 'xyzzy']));
     expect(take(last(play(['w'], inBunker)))).toEqual({
-      size: 'card', holeOut: false, correct: true, tier: 'escape', tone: 'escape', title: 'Escaped', answer: '“W”', yards: '+50 yds', note: 'Back in play.',
+      size: 'card', correct: true, timeout: false, tier: 'escape', tone: 'escape', title: 'Escaped', answer: '“W”', yards: '+50 yds', note: 'Back in play.',
     });
     const [still, dropped] = play(['nope', 'again'], inBunker);
     expect(take(still)).toEqual({
-      size: 'card', holeOut: false, correct: false, tier: 'escape', tone: 'miss', title: 'Not accepted', answer: '“nope”', hazard: 'Still in the bunker',
+      size: 'card', correct: false, timeout: false, tier: 'escape', tone: 'miss', title: 'Not accepted', answer: '“nope”', hazard: 'Still in the bunker',
     });
     expect(take(dropped)).toMatchObject({ correct: false, tier: 'escape', title: 'Not accepted', hazard: 'Dropped out of the bunker', size: 'card' });
 
-    // The four miss kinds.
+    // The four miss kinds, and the same positions timed out (v4 timeout column).
+    const tee = initialState();
+    const atWater = play([ans(0, 'uncommon')])[0];
+    const atBunker = play([ans(0, 'legendary')])[0];
+    const onGreen = { ...initialState(), remaining: 20, lie: 'green' as const, mainIndex: 2 };
     const misses: [GameState, string][] = [
-      [last(play(['  zzz  '])), 'Gorse rough: next shot at 70%'],
-      [last(play([ans(0, 'uncommon'), 'xyzzy'])), 'Heron Creek: +1 penalty stroke'],
-      [inBunker, 'Bunker: escape question next'],
-      [last(play(['xyzzy'], { ...initialState(), remaining: 20, lie: 'green', mainIndex: 2 })), 'Missed putt'],
+      [tee, 'Gorse rough: next shot at 70%'],
+      [atWater, 'Heron Creek: +1 penalty stroke'],
+      [atBunker, 'Bunker: escape question next'],
+      [onGreen, 'Missed putt'],
     ];
     for (const [s, hazard] of misses) {
-      expect(take(s), hazard).toMatchObject({ title: 'Not accepted', tier: 'miss', correct: false, size: 'card', hazard });
+      expect(take(last(play(['xyzzy'], s))), hazard).toMatchObject({ title: 'Not accepted', tier: 'miss', correct: false, timeout: false, size: 'card', hazard });
+      const t = take(timedOut(s));
+      expect(t, hazard).toEqual({ title: "Time's up", tier: 'miss', correct: false, timeout: true, size: 'card', tone: 'miss', hazard });
     }
-    expect(reveal(misses[0][0]).answer).toBe('“zzz”');
+    expect(reveal(last(play(['  zzz  '])))!.answer).toBe('“zzz”');
+    const escT1 = timedOut(inBunker);
+    expect(take(escT1)).toEqual({ title: "Time's up", tier: 'escape', correct: false, timeout: true, size: 'card', tone: 'miss', hazard: 'Still in the bunker' });
+    expect(take(timedOut(escT1))).toEqual({ title: "Time's up", tier: 'escape', correct: false, timeout: true, size: 'card', tone: 'miss', hazard: 'Dropped out of the bunker' });
 
-    // Misses and wrong escapes never have yards, share, note or fact.
+    // Misses, wrong escapes and timeouts never have yards, share, note or fact; timeouts have no answer.
     for (const r of seen.filter((x) => !x.correct)) {
       expect(r.yards).toBeUndefined();
       expect(r.share).toBeUndefined();
       expect(r.note).toBeUndefined();
       expect(r.fact).toBeUndefined();
+      if (r.timeout) expect(r.answer).toBeUndefined();
     }
-    // Hero exactly for Legendary, Rare and every hole-out.
-    for (const r of seen) expect(r.size).toBe(r.holeOut || r.tier === 'legendary' || r.tier === 'rare' ? 'hero' : 'card');
+    // Hero exactly for Legendary and Rare.
+    for (const r of seen) expect(r.size).toBe(r.tier === 'legendary' || r.tier === 'rare' ? 'hero' : 'card');
 
-    // No output string, for any event of any route (plus 9 misses and every route above), contains "+0 yds".
-    for (const s of [...play(BIRDIE), ...play(PAR), ...play(BOGEY), ...play(Array(9).fill('xyzzy'))]) seen.push(reveal(s));
+    // No output string, for any event of any route (plus 9 misses and every case above), contains "+0 yds".
+    for (const s of [...play(BIRDIE), ...play(PAR), ...play(BOGEY), ...play(Array(9).fill('xyzzy'))]) {
+      const r = reveal(s);
+      if (r) seen.push(r);
+      expect(s.lastShot!.message).not.toContain('+0 yds');
+    }
     for (const r of seen) for (const v of strings(r)) expect(v).not.toContain('+0 yds');
   });
 });

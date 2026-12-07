@@ -39,7 +39,14 @@ async function startPlay(user: ReturnType<typeof userEvent.setup>) {
   await user.keyboard('{Enter}');
 }
 
+/** v4: after a non-final landing the reveal is up and the prompt hidden; Escape dismisses it (§7.5). */
+async function ready(user: ReturnType<typeof userEvent.setup>) {
+  if (screen.queryByTestId('reveal-card')) await user.keyboard('{Escape}');
+  expect(screen.queryByTestId('reveal-card')).toBeNull();
+}
+
 async function hit(user: ReturnType<typeof userEvent.setup>, tier: TierId | 'any' | 'wrong') {
+  await ready(user);
   await user.type(byId('answer-input'), `${answerOf(tier)}{Enter}`);
 }
 
@@ -54,12 +61,22 @@ describe('start screen (§7.1)', () => {
     expect(byId('pitch').textContent).toBe('Every right answer is a shot. The rarer it is, the further it flies.');
     expect(byId('today').textContent).toBe('Today: Gorsemoor Links · Hole 1, The Creek');
     expect(byId('how-it-works').tagName).toBe('DETAILS');
-    expect(byId('how-it-works').querySelectorAll('p')).toHaveLength(3);
+    expect(byId('how-it-works').querySelectorAll('p')).toHaveLength(4);
+    expect(byId('how-it-works').textContent).toContain('Each question has 20 seconds; running out counts as a wrong answer.');
+    // v4 timer setting: before Tee off in the sheet, default On, described by its note.
+    expect(byId('timer-toggle').textContent).toBe('Timer: On');
+    expect(attr('timer-toggle', 'aria-pressed')).toBe('true');
+    expect(byId('timer-note').textContent).toBe('20 seconds a question. Run out of time and it counts as a miss.');
+    expect(document.getElementById(attr('timer-toggle', 'aria-describedby')!)).toBe(byId('timer-note'));
+    expect(byId('timer-toggle').compareDocumentPosition(byId('tee-off')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(document.activeElement).toBe(byId('tee-off'));
     expect(screen.queryByTestId('hole-progress')).toBeNull();
     await user.keyboard('{Enter}');
     expect(screen.queryByTestId('start-screen')).toBeNull();
     expect(document.activeElement).toBe(byId('answer-input'));
+    expect(attr('play-screen', 'data-timed')).toBe('true');
+    expect(attr('question-timer', 'data-timer-state')).toBe('running');
+    expect(screen.queryByTestId('timer-toggle')).toBeNull();
   });
 });
 
@@ -171,10 +188,20 @@ describe('play screen (§7.2–§7.6), reduced motion', () => {
     expect(byId('ball-tag').textContent).toBe('202 yds');
     expect(byId('question-kicker').textContent).toBe('Shot 2');
     expect(document.activeElement).toBe(byId('answer-input'));
+    // v4: while the reveal is up the next prompt is not rendered; question-ready labels the input.
+    expect(screen.queryByTestId('question-prompt')).toBeNull();
+    expect(byId('question-ready').textContent).toBe('Next question in a moment. Press Enter to start now.');
+    expect(screen.getByLabelText('Next question in a moment. Press Enter to start now.')).toBe(byId('answer-input'));
+    expect(document.body.textContent).not.toContain('Name a US state');
+    expect(attr('question-timer', 'data-timer-state')).toBe('paused');
+    expect(attr('question-timer', 'data-time-left')).toBe('20');
 
-    // One typed character dismisses the reveal; the live text stays.
+    // One typed character dismisses the reveal and goes into the input; the live text stays.
     await user.type(byId('answer-input'), 'M');
     expect(screen.queryByTestId('reveal-card')).toBeNull();
+    expect((byId('answer-input') as HTMLInputElement).value).toBe('M');
+    expect(attr('question-prompt', 'data-question-id')).toBe('m1-us-states-mno');
+    expect(attr('question-timer', 'data-timer-state')).toBe('running');
     expect(byId('shot-result').textContent).toBe('Stroke 1: Rare answer. Driver 238 yds. 202 yds to pin, Fairway.');
     await user.clear(byId('answer-input'));
     await hit(user, 'uncommon');
@@ -183,11 +210,15 @@ describe('play screen (§7.2–§7.6), reduced motion', () => {
     expect(attr('reveal-card', 'data-size')).toBe('card');
     await hit(user, 'popular');
     expect(byId('shot-result').textContent).toBe('Stroke 3: Popular answer. Holed out in 3.');
-    expect(attr('reveal-card', 'data-hole-out')).toBe('true');
-    expect(attr('reveal-card', 'data-size')).toBe('hero');
-    expect(byId('reveal-title').textContent).toBe('Birdie!');
-    expect(byId('reveal-note').textContent).toBe('Popular answer, holed in 3.');
-    expect(byId('reveal-yards').textContent).toBe('Putt 20 yds');
+    // v4: one finished screen, no reveal at hole end; the putt is in result-last.
+    expect(screen.queryByTestId('reveal-card')).toBeNull();
+    expect(document.body.textContent).not.toMatch(/Birdie!|Par!|Holed!/);
+    expect(byId('result-last').textContent).toBe('Last putt: “France”, Popular answer, 20 yds.');
+    expect(document.body.textContent).not.toContain('of players gave this answer');
+    expect(attr('hole-result', 'data-timeouts')).toBe('0');
+    expect(attr('hole-result', 'data-timed')).toBe('true');
+    expect(screen.queryByTestId('result-timed-note')).toBeNull();
+    expect(screen.queryByTestId('question-timer')).toBeNull();
 
     // Hole over (§7.6): the form is removed, not disabled.
     for (const id of ['question-card', 'answer-input', 'answer-submit', 'question-prompt']) expect(screen.queryByTestId(id)).toBeNull();
@@ -228,6 +259,8 @@ describe('play screen (§7.2–§7.6), reduced motion', () => {
     expect(screen.queryByTestId('reveal-card')).toBeNull();
     expect(screen.queryByTestId('hole-result')).toBeNull();
     expect(document.activeElement).toBe(byId('answer-input'));
+    expect(attr('question-timer', 'data-timer-state')).toBe('running');
+    expect(attr('question-timer', 'data-time-left')).toBe('20');
   });
 
   it('Escape and Close dismiss the reveal and keep focus in the input', async () => {
@@ -263,6 +296,7 @@ describe('play screen (§7.2–§7.6), reduced motion', () => {
     expect(screen.queryByTestId('reveal-share')).toBeNull();
     expect(byId('question-kicker').textContent).toBe('Bunker escape');
     expect(byId('bunker-attempt').textContent).toBe('Escape attempt 1 of 2');
+    await ready(user);
     expect(attr('question-prompt', 'data-question-kind')).toBe('bunker');
     expect(byId('club').textContent).toBe('Wedge');
     expect(attr('hole-progress', 'data-anim-kind')).toBe('miss-bunker');
@@ -289,6 +323,8 @@ describe('play screen (§7.2–§7.6), reduced motion', () => {
     expect(screen.queryByTestId('result-note')).toBeNull();
     expect(byId('result-percentile').textContent).toBe('Better than 0% of players');
     expect(byId('shot-result').textContent).toMatch(/Picked up after 9 strokes\.$/);
+    expect(screen.queryByTestId('reveal-card')).toBeNull();
+    expect(screen.queryByTestId('result-last')).toBeNull();
   });
 
   it('answer secrecy: no accepted answer for question 1 is on screen at start or after a miss', async () => {
@@ -311,6 +347,7 @@ describe('play screen (§7.2–§7.6), reduced motion', () => {
 
 describe('shot animation (§8), motion on', () => {
   function type(value: string) {
+    if (screen.queryByTestId('reveal-card')) fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
     const input = byId('answer-input');
     fireEvent.change(input, { target: { value } });
     fireEvent.submit(input.closest('form')!);
@@ -390,5 +427,171 @@ describe('shot animation (§8), motion on', () => {
     type('xyzzy');
     expect(attr('hole-progress', 'data-state')).toBe('landed');
     expect(byId('shot-result').textContent).toBe('Stroke 2: Not accepted. In the water: 1 penalty stroke, ball dropped. 202 yds to pin.');
+  });
+});
+
+describe('v4: reveal dismissal, timer and timer setting (§3.6, §7.1, §7.5, §7.9)', () => {
+  it("owner's desktop bug: after a click on the panel or the map (focus on <body>), typing dismisses the reveal and the key reaches the input", async () => {
+    const user = userEvent.setup();
+    await startPlay(user);
+    await hit(user, 'rare');
+    // A click inside the panel does nothing, and keeps focus in the input.
+    await user.click(byId('reveal-title'));
+    expect(byId('reveal-card')).toBeTruthy();
+    // Focus somewhere that is not the input, as a mouse click on the page does on desktop.
+    (document.activeElement as HTMLElement).blur();
+    expect(document.activeElement).toBe(document.body);
+    await user.keyboard('O');
+    expect(screen.queryByTestId('reveal-card')).toBeNull();
+    expect(document.activeElement).toBe(byId('answer-input'));
+    expect((byId('answer-input') as HTMLInputElement).value).toBe('O');
+  });
+
+  it('a click outside the panel dismisses; a click on Hit only dismisses (no stroke, no error); focusing the input by click dismisses', async () => {
+    const user = userEvent.setup();
+    await startPlay(user);
+    await hit(user, 'popular');
+    await user.click(byId('hole-progress'));
+    expect(screen.queryByTestId('reveal-card')).toBeNull();
+    expect(document.activeElement).toBe(byId('answer-input'));
+
+    await hit(user, 'popular');
+    await user.click(byId('answer-submit'));
+    expect(screen.queryByTestId('reveal-card')).toBeNull();
+    expect(attr('stroke-count', 'data-strokes')).toBe('2');
+    expect(screen.queryByTestId('answer-error')).toBeNull();
+    expect(byId('question-prompt')).toBeTruthy();
+
+    await hit(user, 'popular');
+    await user.keyboard('{Enter}'); // Enter only dismisses
+    expect(screen.queryByTestId('reveal-card')).toBeNull();
+    expect(attr('stroke-count', 'data-strokes')).toBe('3');
+    expect(screen.queryByTestId('answer-error')).toBeNull();
+
+    await hit(user, 'popular');
+    (document.activeElement as HTMLElement).blur();
+    await user.click(byId('answer-input'));
+    expect(screen.queryByTestId('reveal-card')).toBeNull();
+  });
+
+  it('timer UI: ring between input and Hit, warnings at 10 s and 5 s, polite announcements, timeout at 20 s with "Time\'s up"', () => {
+    vi.useFakeTimers();
+    render(<App />);
+    fireEvent.click(byId('tee-off'));
+    const timer = byId('question-timer');
+    expect(byId('answer-input').compareDocumentPosition(timer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(timer.compareDocumentPosition(byId('answer-submit')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(attr('question-timer', 'data-time-limit')).toBe('20');
+    expect(attr('timer-label', 'aria-hidden')).toBe('true');
+    expect(byId('timer-label').textContent).toBe('20');
+    const desc = attr('answer-input', 'aria-describedby')!.split(' ').map((id) => document.getElementById(id)?.textContent).join(' ');
+    expect(desc).toContain('20 seconds per question.');
+    expect(attr('timer-announce', 'role')).toBe('status');
+    expect(attr('timer-announce', 'aria-live')).toBe('polite');
+
+    act(() => void vi.advanceTimersByTime(9999));
+    expect(attr('question-timer', 'data-timer-state')).toBe('running');
+    expect(attr('question-timer', 'data-time-left')).toBe('11');
+    expect(screen.queryByTestId('timer-warning')).toBeNull();
+    expect(byId('timer-announce').textContent).toBe('');
+    act(() => void vi.advanceTimersByTime(1));
+    expect(attr('question-timer', 'data-timer-state')).toBe('warning');
+    expect(attr('question-timer', 'data-warning')).toBe('10');
+    expect(byId('timer-warning').textContent).toBe('10 s left');
+    expect(byId('timer-announce').textContent).toBe('Shot 1: 10 seconds left.');
+    act(() => void vi.advanceTimersByTime(5000));
+    expect(attr('question-timer', 'data-warning')).toBe('5');
+    expect(attr('question-timer', 'data-time-left')).toBe('5');
+    expect(byId('timer-warning').textContent).toBe('5 s left');
+    expect(byId('timer-announce').textContent).toBe('Shot 1: 5 seconds left.');
+
+    fireEvent.change(byId('answer-input'), { target: { value: 'Dub' } });
+    act(() => void vi.advanceTimersByTime(5000));
+    expect(attr('stroke-count', 'data-strokes')).toBe('1');
+    expect(attr('shot-result', 'data-timeout')).toBe('true');
+    expect(attr('shot-result', 'data-tier')).toBe('miss');
+    expect(byId('shot-result').textContent).toBe("Stroke 1: Time's up. In the rough: next shot at 70%. 440 yds to pin.");
+    expect(byId('reveal-title').textContent).toBe("Time's up");
+    expect(attr('reveal-card', 'data-timeout')).toBe('true');
+    expect(byId('reveal-hazard').textContent).toBe('Gorse rough: next shot at 70%');
+    expect(screen.queryByTestId('reveal-answer')).toBeNull();
+    expect((byId('answer-input') as HTMLInputElement).value).toBe('');
+    expect(document.body.textContent).not.toContain('Dub');
+    expect(attr('question-timer', 'data-timer-state')).toBe('paused');
+
+    // The reveal goes by itself at 6 s; the next question and its clock start in the same render.
+    act(() => void vi.advanceTimersByTime(5999));
+    expect(byId('reveal-card')).toBeTruthy();
+    act(() => void vi.advanceTimersByTime(1));
+    expect(screen.queryByTestId('reveal-card')).toBeNull();
+    expect(attr('question-prompt', 'data-question-id')).toBe('m1-us-states-mno');
+    expect(attr('question-timer', 'data-timer-state')).toBe('running');
+    expect(byId('timer-announce').textContent).toBe('');
+    expect(document.activeElement).toBe(byId('answer-input'));
+    act(() => void vi.advanceTimersByTime(1000));
+    expect(attr('question-timer', 'data-time-left')).toBe('19');
+  });
+
+  it('hover pauses the reveal (data-dismiss-paused) and it resumes with at least 2 s', () => {
+    vi.useFakeTimers();
+    render(<App />);
+    fireEvent.click(byId('tee-off'));
+    fireEvent.change(byId('answer-input'), { target: { value: 'Mayo' } });
+    fireEvent.submit(byId('answer-input').closest('form')!);
+    act(() => void vi.advanceTimersByTime(5000));
+    expect(attr('reveal-card', 'data-dismiss-paused')).toBe('false');
+    fireEvent.pointerEnter(byId('reveal-card'), { pointerType: 'mouse' });
+    expect(attr('reveal-card', 'data-dismiss-paused')).toBe('true');
+    act(() => void vi.advanceTimersByTime(10000));
+    expect(byId('reveal-card')).toBeTruthy();
+    fireEvent.pointerLeave(byId('reveal-card'), { pointerType: 'mouse' });
+    expect(attr('reveal-card', 'data-dismiss-paused')).toBe('false');
+    act(() => void vi.advanceTimersByTime(1999));
+    expect(byId('reveal-card')).toBeTruthy();
+    act(() => void vi.advanceTimersByTime(1));
+    expect(screen.queryByTestId('reveal-card')).toBeNull();
+  });
+
+  it('Timer: Off → an untimed round: no ring, warning, announcer or description; "Untimed" tag; never times out; result says "Untimed round"', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(byId('timer-toggle'));
+    expect(byId('timer-toggle').textContent).toBe('Timer: Off');
+    expect(attr('timer-toggle', 'aria-pressed')).toBe('false');
+    expect(byId('timer-note').textContent).toBe('Timer off: an untimed round, not entered on the global leaderboard.');
+    await user.click(byId('timer-toggle'));
+    expect(byId('timer-toggle').textContent).toBe('Timer: On');
+    await user.click(byId('timer-toggle'));
+    await user.click(byId('tee-off'));
+    expect(attr('play-screen', 'data-timed')).toBe('false');
+    for (const id of ['question-timer', 'timer-warning', 'timer-announce', 'timer-desc', 'timer-toggle']) expect(screen.queryByTestId(id)).toBeNull();
+    expect(byId('untimed-tag').textContent).toBe('Untimed');
+    expect(attr('answer-input', 'aria-describedby')).toBeNull();
+    await hit(user, 'rare');
+    await hit(user, 'uncommon');
+    await hit(user, 'popular');
+    expect(attr('hole-result', 'data-timed')).toBe('false');
+    expect(attr('hole-result', 'data-timeouts')).toBe('0');
+    expect(byId('result-timed-note').textContent).toBe('Untimed round');
+    expect(byId('result-timed-note').parentElement).toBe(byId('result-kicker').parentElement);
+    await user.keyboard('{Enter}'); // Play again keeps the setting
+    expect(attr('play-screen', 'data-timed')).toBe('false');
+    expect(screen.queryByTestId('question-timer')).toBeNull();
+  });
+
+  it('flight note: "Playing the shot…" only during a flight with motion on, aria-hidden, outside the live region', () => {
+    reduceMotion = false;
+    vi.useFakeTimers();
+    render(<App />);
+    fireEvent.click(byId('tee-off'));
+    expect(screen.queryByTestId('flight-note')).toBeNull();
+    fireEvent.change(byId('answer-input'), { target: { value: 'Mayo' } });
+    fireEvent.submit(byId('answer-input').closest('form')!);
+    expect(byId('flight-note').textContent).toBe('Playing the shot…');
+    expect(attr('flight-note', 'aria-hidden')).toBe('true');
+    expect(byId('shot-result').contains(byId('flight-note'))).toBe(false);
+    expect(attr('question-timer', 'data-timer-state')).toBe('paused');
+    act(() => void vi.advanceTimersByTime(1300));
+    expect(screen.queryByTestId('flight-note')).toBeNull();
   });
 });
