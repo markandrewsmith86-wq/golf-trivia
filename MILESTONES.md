@@ -11,7 +11,7 @@ Each milestone runs the gauntlet loop: game-designer → engineer → playtester
 | M5 | Scorecard, share card, monetisation stub, consent | Not started |
 
 ## M1 Core loop (local, no backend)
-One hard-coded hole, clubs, rarity tiers from seeded fake answer counts, hazards, putting, score vs par.
+One hard-coded hole, clubs, rarity tiers from seeded fake answer counts, hazards, putting, score vs par. From loop 2 (owner-directed): night art direction, start and result screens, and an SVG/DOM shot animation with reduced-motion skip (canvas renderer and camera zoom stay in M2).
 **Exit:** Vitest covers every scoring rule; a Playwright script completes the hole three ways (birdie, par, bogey via bunker).
 
 ## M2 Hole art and ball flight
@@ -32,3 +32,4 @@ Emoji share card with no spoilers, one opt-in rewarded mulligan (stubbed ad), en
 
 ## Loop log
 - M1 loop 1 · designer: specs/M1.md (37 criteria) · engineer: lint/typecheck green, 98 unit tests · playtester: 37/37 PASS, 25 e2e · critic: **FAIL** (spec 4, code 4, a11y 4, art 2, hard limits 5, fun/fairness 2). Top fixes: an all-correct-but-popular round scores +4 like total failure; Boreen night art direction not applied; silent repeated misses in live region, stale hole-over UI, e2e not run on vite preview.
+- M1 loop 2 · designer: specs/M1.md v2 (59 criteria), docs/ART.md; 440-yd geometry, pickup 9, fixture rebalance, owner-directed art + shot animation; name "Long Shot" pending owner approval.
