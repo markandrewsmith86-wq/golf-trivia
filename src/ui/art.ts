@@ -279,19 +279,38 @@ function bunker(cx: number, cy: number, rx: number, ry: number, seed: number): P
   return out;
 }
 
+/**
+ * Bunker centres and radii. v4.1 (§9.4): no bunker may run under the ball tag, so every bunker lies at
+ * x ≤ cx + 10 or x ≥ cx + 80 (the widest tag ends at cx + 76). The two right-hand bunkers moved right,
+ * into the edge of the right scenery lane; the left-hand ones are unchanged.
+ */
 function bunkerSpots(L: MapLayout): [number, number, number, number][] {
   const c = L.cx;
   const y = (r: number) => yAt(L, r);
   return [
     [c - 58, y(150), 18, 12],
-    [c + 56, y(172), 22, 13],
-    [c + 46, y(40), 16, 10],
+    [c + 101, y(172), 18, 12],
+    [c + 97, y(40), 14, 10],
     [c - 52, y(22), 10, 8],
   ];
 }
 
 function bunkers(L: MapLayout): Px[] {
   return bunkerSpots(L).flatMap(([x, y, rx, ry], i) => bunker(x, y, rx, ry, i + 1));
+}
+
+/** Bounding box of a set of pixels. */
+function boundsOf(px: Px[]): Rect {
+  const x0 = Math.min(...px.map((p) => p.x));
+  const y0 = Math.min(...px.map((p) => p.y));
+  const x1 = Math.max(...px.map((p) => p.x + p.w));
+  const y1 = Math.max(...px.map((p) => p.y + p.h));
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
+/** (v4.1, AC36) The drawn box of every bunker, ink outline included, in map units. */
+export function bunkerRects(L: MapLayout): Rect[] {
+  return bunkerSpots(L).map(([x, y, rx, ry], i) => boundsOf(bunker(x, y, rx, ry, i + 1)));
 }
 
 /** Gorse rough either side of the fairway in band A (341–440 yds), with amber flowers. */
@@ -614,7 +633,7 @@ function placeShrubs(L: MapLayout, keepOut: Rect[]): Px[] {
 function sheepSpots(L: MapLayout): { x: number; y: number; facing: 1 | -1 }[] {
   const c = L.cx;
   return [
-    { x: c + 120, y: yAt(L, 186), facing: 1 },
+    { x: c + 120, y: yAt(L, 198), facing: 1 }, // v4.1: below the moved 172-yd bunker, off its sand
     { x: c + 168, y: yAt(L, 160), facing: -1 },
     { x: c + 160, y: yAt(L, 200), facing: 1 },
     { x: c - 76, y: yAt(L, 238), facing: -1 },

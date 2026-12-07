@@ -10,6 +10,8 @@ export const QUESTION_LIMIT_MS = 20000;
 export const REVEAL_MS = 6000;
 /** After a pause, the reveal resumes with at least this long left (§7.5, WCAG 2.2.2). */
 export const REVEAL_MIN_RESUME_MS = 2000;
+/** (v4.1) For the first 300 ms of a reveal every dismiss trigger is ignored (`data-armed="false"`, §7.5 Guard). */
+export const REVEAL_GUARD_MS = 300;
 /** With motion on, the reveal fades out over its last 150 ms (§7.5). */
 export const REVEAL_FADE_OUT_MS = 150;
 /**
@@ -96,21 +98,32 @@ export function revealDeadline(c: RevealClock): number | null {
 }
 
 export interface RevealEvent {
-  type: 'pause' | 'resume';
+  /**
+   * `pause`/`resume`: the merged pause stream (hover, focus inside, hidden tab, blurred window: a pause
+   * when the first reason starts, a resume when the last ends). `pin` (v4.1): a tap or click on the panel.
+   */
+  type: 'pause' | 'resume' | 'pin';
   /** ms after the reveal appeared. */
   at: number;
 }
 
+export interface RevealTimerOptions {
+  /** (v4.1) An untimed round's reveal never goes by itself. Default true. */
+  timed?: boolean;
+}
+
 /**
- * Removal time in ms after the reveal appears, given its pause/resume events in order (§8.3).
+ * Removal time in ms after the reveal appears, given its pause/resume/pin events in order (§8.3).
  * No events → 6000. Events at or after the removal are ignored (it is gone by then). Returns
- * Infinity if it ends paused.
+ * Infinity if it ends paused, and null (never auto-dismissed) once pinned or in an untimed round.
  */
-export function revealTimer(events: readonly RevealEvent[]): number {
+export function revealTimer(events: readonly RevealEvent[], opts: RevealTimerOptions = {}): number | null {
+  if (opts.timed === false) return null;
   let c = revealStart(0);
   for (const e of events) {
     const deadline = revealDeadline(c);
     if (deadline !== null && e.at >= deadline) break;
+    if (e.type === 'pin') return null;
     c = e.type === 'pause' ? revealPause(c, e.at) : revealResume(c, e.at);
   }
   return revealDeadline(c) ?? Infinity;

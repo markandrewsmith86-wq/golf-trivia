@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { bunkerRects } from './art';
 import { counterRect, intersects, mapLayout, obstacles, tagRect, yAt, type Rect } from './layout';
 
 const right = (r: Rect) => r.x + r.w;
@@ -87,6 +88,18 @@ describe('map layout (§9.4)', () => {
       expect(b.x).toBeGreaterThanOrEqual(0);
       expect(right(b)).toBeLessThanOrEqual(390);
     }
+
+    // v4.1: no bunker under any ball tag; every bunker (ink outline included) at x ≤ cx + 10 or x ≥ cx + 80.
+    const sand = bunkerRects(L);
+    expect(sand).toHaveLength(4);
+    for (const b of sand) {
+      expect(right(b) <= L.cx + 10 || b.x >= L.cx + 80, `bunker ${JSON.stringify(b)}`).toBe(true);
+      expect(b.x).toBeGreaterThanOrEqual(0);
+      expect(right(b)).toBeLessThanOrEqual(390);
+      for (const t of tags) expect(intersects(t, b), `tag ${JSON.stringify(t)} on bunker ${JSON.stringify(b)}`).toBe(false);
+    }
+    // The 160 yds tag (bogey stroke 1) that sat on the 172-yd bunker in loop 4 is clear of sand.
+    expect(sand.some((b) => intersects(tagRect(L, 160), b))).toBe(false);
 
     expect(mapLayout(390, 500).s).toBe(0.5);
     expect(mapLayout(390, 2000).s).toBe(1.25);

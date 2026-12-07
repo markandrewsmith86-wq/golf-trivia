@@ -23,9 +23,13 @@ export function percentile(score: number, sample: Record<string, number> = fixtu
 
 export const SAMPLE_NOTE = 'Sample data: 1,000 practice players (M1)';
 
-/** `answer-tally` text (§7.6): "{N} of {M} correct". */
-export function tallyText(correct: number, answered: number): string {
-  return `${correct} of ${answered} correct`;
+/** `result-unranked` (§7.6, v4.1): shown instead of the percentile and sample note in an untimed round. */
+export const UNRANKED_NOTE = 'Untimed round · not ranked';
+
+/** `answer-tally` text (§7.6): "{N} of {M} correct", plus " · {T} timed out" when T ≥ 1 (v4.1). */
+export function tallyText(correct: number, answered: number, timeouts = 0): string {
+  const base = `${correct} of ${answered} correct`;
+  return timeouts >= 1 ? `${base} · ${timeouts} timed out` : base;
 }
 
 /** `result-note` (§7.6): only when every answer was right (N = M ≥ 1). */
@@ -155,4 +159,15 @@ export function resultLast(state: GameState): string | null {
   const shot = state.lastShot;
   if (!state.holed || !shot || shot.event !== 'putt') return null;
   return `Last putt: “${shot.answer}”, ${TIER_NAME[shot.tier as TierId]} answer, ${shot.moved} yds.`;
+}
+
+/**
+ * `last-shot` (§7.5, v4.1): after the reveal of a correct full shot is dismissed, the share % and the
+ * fact it showed. Null for misses, escapes, timeouts and putts (their reveal adds nothing to `shot-result`).
+ */
+export function lastShotText(shot: ShotResult | null | undefined): string | null {
+  if (!shot || shot.event !== 'full-shot' || !shot.correct || shot.timeout) return null;
+  if (shot.count === undefined || !shot.players) return null;
+  const line = `Last shot: “${shot.answer}”, ${pct(shot.count, shot.players)} of players.`;
+  return shot.fact ? `${line} ${shot.fact}` : line;
 }

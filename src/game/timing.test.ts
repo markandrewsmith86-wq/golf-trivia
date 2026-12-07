@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   QUESTION_LIMIT_MS,
   REVEAL_MS,
+  REVEAL_GUARD_MS,
   REVEAL_MIN_RESUME_MS,
   announceText,
   nextTickAt,
@@ -57,7 +58,7 @@ describe('question timer helper (§3.6, §7.9, §8.3)', () => {
 });
 
 describe('reveal timer helper (§7.5, §8.3)', () => {
-  it('AC71: revealTimer: none → 6000; 2000–5000 → 9000; 1000–5500 → 10500; 5000–7000 → 9000 (2000 ms minimum); 1000–2000 and 3000–4000 → 8000', () => {
+  it('AC71: revealTimer: none → 6000; 2000–5000 → 9000; 1000–5500 → 10500; 5000–7000 → 9000 (2000 ms minimum); 1000–2000 and 3000–4000 → 8000; v4.1 hidden 1000–60000 → 65000, 5500–30000 → 32000, pin → null, untimed → null, REVEAL_GUARD_MS 300', () => {
     const p = (at: number) => ({ type: 'pause' as const, at });
     const r = (at: number) => ({ type: 'resume' as const, at });
     expect(revealTimer([])).toBe(6000);
@@ -65,6 +66,17 @@ describe('reveal timer helper (§7.5, §8.3)', () => {
     expect(revealTimer([p(1000), r(5500)])).toBe(10500);
     expect(revealTimer([p(5000), r(7000)])).toBe(9000);
     expect(revealTimer([p(1000), r(2000), p(3000), r(4000)])).toBe(8000);
+    // v4.1: a hidden tab (or blurred window) is one more pause reason in the same merged stream.
+    expect(revealTimer([p(1000), r(60000)])).toBe(65000);
+    expect(revealTimer([p(5500), r(30000)])).toBe(32000); // the 2000 ms minimum
+    // v4.1: a pin stops the countdown for good; an untimed round's reveal never goes by itself.
+    const pin = (at: number) => ({ type: 'pin' as const, at });
+    expect(revealTimer([pin(1000)])).toBeNull();
+    expect(revealTimer([p(1000), pin(3000)])).toBeNull();
+    expect(revealTimer([pin(1000), r(2000)])).toBeNull();
+    expect(revealTimer([], { timed: false })).toBeNull();
+    expect(revealTimer([], { timed: true })).toBe(6000);
+    expect(REVEAL_GUARD_MS).toBe(300);
     // Still paused at the end: it never goes.
     expect(revealTimer([p(1000)])).toBe(Infinity);
     // An event at or after the removal changes nothing: it is gone by then.

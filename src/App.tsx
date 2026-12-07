@@ -14,7 +14,9 @@ import { GAME_NAME, PITCH, TAGLINE, TODAY_LINE } from './brand';
 import { animationPlan } from './game/anim';
 import {
   SAMPLE_NOTE,
+  UNRANKED_NOTE,
   kickerText,
+  lastShotText,
   percentile,
   resultLast,
   resultNote,
@@ -26,12 +28,14 @@ import {
 } from './game/display';
 import { EMPTY_ANSWER_MESSAGE, currentQuestion, isOver, lieStatus, type GameState } from './game/engine';
 import { HOLE, scoreFor } from './game/rules';
-import { REVEAL_FADE_OUT_MS, fractionLeft, nextTickAt, revealDeadline } from './game/timing';
+import { REVEAL_FADE_OUT_MS, fractionLeft, nextTickAt } from './game/timing';
 import { HazardLegend, HoleMap, HolePreview } from './ui/HoleMap';
 import { intersects, mapLayout, yAt, type Band } from './ui/layout';
 import {
   initialSession,
   reducer,
+  revealArmAt,
+  revealDeadlineOf,
   sessionLimitMs,
   timerDisplay,
   type Action,
@@ -50,6 +54,22 @@ function prefersReducedMotion(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
     ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
     : false;
+}
+
+/**
+ * Run `fn` once `now()` has reached `time` (absolute). Re-arms if a timer fires a little early, which
+ * real timers may do against performance.now(); under page.clock or fake timers it fires exactly once.
+ * Returns a cancel function.
+ */
+function at(time: number, fn: () => void): () => void {
+  let id = 0;
+  const check = () => {
+    const left = time - now();
+    if (left > 0) id = window.setTimeout(check, Math.ceil(left));
+    else fn();
+  };
+  id = window.setTimeout(check, Math.max(0, Math.ceil(time - now())));
+  return () => window.clearTimeout(id);
 }
 
 /** Milliseconds since the current flight started, ticking on animation frames while `active`. */
@@ -81,6 +101,28 @@ export default function App() {
     const timer = window.setTimeout(() => dispatch({ type: 'land', flightId: id, now: now() }), landMs);
     return () => window.clearTimeout(timer);
   }, [ui.phase, ui.flightId, ui.game.lastShot]);
+
+  // v4.1: the reveal's countdown also pauses while the tab is hidden or the window is blurred. Window
+  // focus comes from blur/focus events only (document.hasFocus() is false in headless browsers), and
+  // document.hidden is read when the event fires.
+  useEffect(() => {
+    const onVisibility = () => dispatch({ type: 'page', hidden: document.hidden, now: now() });
+    const onBlur = (e: Event) => {
+      if (e.target === window) dispatch({ type: 'page', blurred: true, now: now() });
+    };
+    const onFocus = (e: Event) => {
+      if (e.target === window) dispatch({ type: 'page', blurred: false, now: now() });
+    };
+    onVisibility();
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [dispatch]);
 
   function toggleMotion() {
     const next = !motionOn;
@@ -307,12 +349,31 @@ function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
   const blockFocusSteal = useRef(false);
   const swallowHitClick = useRef(false);
   useEffect(() => {
-    const close = (focus: boolean) => dispatch({ type: 'dismiss', now: now(), focus });
+    const close = (focus: boolean, text = false) => dispatch({ type: 'dismiss', now: now(), focus, text });
+    const focusInput = () => {
+      const input = inputRef.current;
+      if (input && document.activeElement !== input) {
+        ownFocus.current = true;
+        input.focus();
+        ownFocus.current = false;
+      }
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       swallowHitClick.current = false;
+      // v4.1 Guard: a held key's repeats never dismiss and never submit (a held Enter acts once).
+      if (e.repeat) {
+        if (e.key === 'Enter') e.preventDefault();
+        return;
+      }
       if (!revealUpRef.current) return;
       const target = e.target instanceof Element ? e.target : null;
       const input = inputRef.current;
+      // v4.1: Android and IME keyboards report key "Unidentified" / keyCode 229: that is typing too.
+      if (e.key === 'Unidentified' || e.keyCode === 229 || e.isComposing) {
+        close(false, true);
+        focusInput();
+        return;
+      }
       if (e.key === 'Escape') {
         close(true);
         return;
@@ -327,23 +388,46 @@ function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
       const printable = e.key.length === 1 && !e.metaKey && !(e.ctrlKey && !e.altKey);
       if (!printable && e.key !== 'Backspace' && e.key !== 'Delete') return;
       if (e.key === ' ' && target?.closest('button, summary')) return; // Space activates the button
-      close(false);
+      close(false, true);
       // The character goes into the input: focus moves there before the browser inserts it.
-      if (input && document.activeElement !== input) {
-        ownFocus.current = true;
-        input.focus();
-        ownFocus.current = false;
-      }
+      focusInput();
     };
     const onComposition = () => {
-      if (revealUpRef.current) close(true);
+      if (!revealUpRef.current) return;
+      close(false, true);
+      focusInput();
+    };
+    // v4.1 trigger 2b: any text event (IME commit, dictation, voice control, paste) dismisses, and the
+    // text lands in the input. Inside the input it lands natively; never cleared or rewritten.
+    const onTextEvent = (e: Event) => {
+      // Enter in the input fires beforeinput "insertLineBreak" in Chromium: that is trigger 6 (Enter only
+      // dismisses, after the guard), handled by the form's submit, not text.
+      const kind = (e as InputEvent).inputType;
+      if (kind === 'insertLineBreak' || kind === 'insertParagraph') return;
+      if (revealUpRef.current) close(false, true);
+    };
+    const onPaste = (e: ClipboardEvent) => {
+      if (!revealUpRef.current) return;
+      const input = inputRef.current;
+      if (input && e.target !== input) {
+        // A paste aimed elsewhere (e.g. at Close): append its plain text to the input instead.
+        e.preventDefault();
+        const text = e.clipboardData?.getData('text/plain') ?? '';
+        if (text) dispatch({ type: 'input', value: input.value + text });
+        focusInput();
+      }
+      close(false, true);
     };
     const onPointerDown = (e: PointerEvent) => {
       blockFocusSteal.current = false;
       swallowHitClick.current = false;
       if (!revealUpRef.current) return;
       const target = e.target instanceof Element ? e.target : null;
-      if (target && panelRef.current?.contains(target)) return; // inside the panel: nothing (Close handles itself)
+      if (target && panelRef.current?.contains(target)) {
+        // v4.1: a tap or click on the panel (not Close) pins it; Close handles itself.
+        if (!target.closest('[data-testid="reveal-dismiss"]')) dispatch({ type: 'pin', now: now() });
+        return;
+      }
       const control = target?.closest(CONTROL) ?? null;
       if (control && control === hitRef.current) {
         // Hit = Enter: dismiss only, no stroke and no error; typing continues in the input.
@@ -366,7 +450,13 @@ function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
     document.addEventListener('compositionstart', onComposition, true);
     document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('mousedown', onMouseDown, true);
+    document.addEventListener('beforeinput', onTextEvent, true);
+    document.addEventListener('input', onTextEvent, true);
+    document.addEventListener('paste', onPaste, true);
     return () => {
+      document.removeEventListener('beforeinput', onTextEvent, true);
+      document.removeEventListener('input', onTextEvent, true);
+      document.removeEventListener('paste', onPaste, true);
       document.removeEventListener('keydown', onKeyDown, true);
       document.removeEventListener('compositionstart', onComposition, true);
       document.removeEventListener('pointerdown', onPointerDown, true);
@@ -374,15 +464,23 @@ function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
     };
   }, [dispatch]);
 
-  // The 6 s auto-dismiss (paused while hovered or focused), with a 150 ms fade-out when motion is on.
-  const deadline = ui.reveal && !flying ? revealDeadline(ui.reveal) : null;
+  // v4.1 Guard: `data-armed` turns true 300 ms after the landing render (and a typed-in-guard reveal goes then).
+  const armAt = revealArmAt(ui);
+  useLayoutEffect(() => {
+    if (armAt === null) return;
+    return at(armAt, () => dispatch({ type: 'arm', now: now() }));
+  }, [armAt, dispatch]);
+
+  // The 6 s auto-dismiss (paused while hovered, focused, hidden, blurred or pinned; never in an untimed
+  // round), with a 150 ms fade-out when motion is on.
+  const deadline = revealDeadlineOf(ui);
   const [fadingFor, setFadingFor] = useState<number | null>(null);
   useLayoutEffect(() => {
     if (deadline === null) return;
-    const expire = window.setTimeout(() => dispatch({ type: 'revealExpire', now: now() }), Math.max(0, deadline - now()));
+    const cancelExpire = at(deadline, () => dispatch({ type: 'revealExpire', now: now() }));
     const fade = motionOn ? window.setTimeout(() => setFadingFor(deadline), Math.max(0, deadline - REVEAL_FADE_OUT_MS - now())) : 0;
     return () => {
-      window.clearTimeout(expire);
+      cancelExpire();
       window.clearTimeout(fade);
     };
   }, [deadline, motionOn, dispatch]);
@@ -421,6 +519,9 @@ function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
       e.preventDefault();
     }
   }
+
+  // v4.1: the share % and fact of the last correct full shot, after its reveal (§7.5), until the next stroke.
+  const lastShot = ui.lastShotShown && !revealUp && !flying ? lastShotText(shown.lastShot) : null;
 
   const describedBy = [timer ? 'timer-desc' : null, ui.emptyError ? 'answer-error' : null].filter(Boolean).join(' ') || undefined;
 
@@ -487,8 +588,10 @@ function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
                 data-size={copy.size}
                 data-anchor={anchor}
                 data-dismiss-paused={ui.reveal?.runningSince === null ? 'true' : 'false'}
+                data-armed={ui.revealArmed ? 'true' : 'false'}
+                data-pinned={ui.revealPinned ? 'true' : 'false'}
                 aria-label="Last shot"
-                // A click inside the panel does nothing, and must not take focus from the input.
+                // A click inside the panel pins it (v4.1, handled on pointerdown), and must not take focus from the input.
                 onMouseDown={(e) => e.preventDefault()}
                 onPointerEnter={(e) => {
                   if (e.pointerType !== 'touch') dispatch({ type: 'revealHover', on: true, now: now() });
@@ -503,6 +606,7 @@ function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
               >
                 <RevealContent
                   copy={copy}
+                  pinned={ui.revealPinned}
                   sparkles={shown.lastShot?.tier === 'legendary' && motionOn}
                   onClose={() => dispatch({ type: 'dismiss', now: now(), focus: true })}
                 />
@@ -605,10 +709,16 @@ function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
                     {flying ? 'Flying…' : 'Hit'}
                   </button>
                 </div>
-                {ui.emptyError && (
+                {ui.emptyError ? (
                   <p id="answer-error" className="error" data-testid="answer-error">
                     {EMPTY_ANSWER_MESSAGE}
                   </p>
+                ) : (
+                  lastShot && (
+                    <p className="last-shot" data-testid="last-shot">
+                      {lastShot}
+                    </p>
+                  )
                 )}
               </form>
               {timer && (
@@ -682,9 +792,14 @@ function QuestionTimer({ timer, clockStart, smooth }: { timer: TimerDisplay; clo
   );
 }
 
-function RevealContent({ copy, sparkles, onClose }: { copy: RevealCopy; sparkles: boolean; onClose: () => void }) {
+function RevealContent({ copy, pinned, sparkles, onClose }: { copy: RevealCopy; pinned: boolean; sparkles: boolean; onClose: () => void }) {
   return (
     <>
+      {pinned && (
+        <p className="reveal-pinned" data-testid="reveal-pinned">
+          Pinned
+        </p>
+      )}
       <button
         type="button"
         className="reveal-dismiss"
@@ -764,18 +879,11 @@ function ResultPanel({
       data-timed={game.timed ? 'true' : 'false'}
       aria-labelledby="result-kicker"
     >
-      <div className="result-kicker-row">
-        <h2 id="result-kicker" className="result-kicker" data-testid="result-kicker">
-          Hole complete
-        </h2>
-        {!game.timed && (
-          <p className="result-timed-note" data-testid="result-timed-note">
-            Untimed round
-          </p>
-        )}
-      </div>
+      <h2 id="result-kicker" className="result-kicker" data-testid="result-kicker">
+        Hole complete
+      </h2>
       <p className="answer-tally" data-testid="answer-tally" data-correct={game.correct} data-answered={game.answered}>
-        {tallyText(game.correct, game.answered)}
+        {tallyText(game.correct, game.answered, game.timeouts)}
       </p>
       <div className="score-row">
         <p className="result-score" data-testid="result-score">
@@ -785,12 +893,21 @@ function ResultPanel({
           <p className="result-label" data-testid="result-label">
             {score.label} ({score.vsParText})
           </p>
-          <p className="result-percentile" data-testid="result-percentile">
-            Better than {percentile(game.strokes)}% of players
-          </p>
-          <p className="result-sample-note" data-testid="result-sample-note">
-            {SAMPLE_NOTE}
-          </p>
+          {game.timed ? (
+            <>
+              <p className="result-percentile" data-testid="result-percentile">
+                Better than {percentile(game.strokes)}% of players
+              </p>
+              <p className="result-sample-note" data-testid="result-sample-note">
+                {SAMPLE_NOTE}
+              </p>
+            </>
+          ) : (
+            // v4.1: untimed rounds are off the global ranking, so no percentile (owner rule).
+            <p className="result-unranked" data-testid="result-unranked">
+              {UNRANKED_NOTE}
+            </p>
+          )}
         </div>
       </div>
       {lastLine && (

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
@@ -39,9 +39,17 @@ async function startPlay(user: ReturnType<typeof userEvent.setup>) {
   await user.keyboard('{Enter}');
 }
 
+/** v4.1: every dismiss trigger waits out the reveal's 300 ms guard (`data-armed`), as the route harness does. */
+async function armed() {
+  await waitFor(() => expect(attr('reveal-card', 'data-armed')).toBe('true'), { timeout: 2000 });
+}
+
 /** v4: after a non-final landing the reveal is up and the prompt hidden; Escape dismisses it (§7.5). */
 async function ready(user: ReturnType<typeof userEvent.setup>) {
-  if (screen.queryByTestId('reveal-card')) await user.keyboard('{Escape}');
+  if (screen.queryByTestId('reveal-card')) {
+    await armed();
+    await user.keyboard('{Escape}');
+  }
   expect(screen.queryByTestId('reveal-card')).toBeNull();
 }
 
@@ -197,6 +205,7 @@ describe('play screen (§7.2–§7.6), reduced motion', () => {
     expect(attr('question-timer', 'data-time-left')).toBe('20');
 
     // One typed character dismisses the reveal and goes into the input; the live text stays.
+    await armed();
     await user.type(byId('answer-input'), 'M');
     expect(screen.queryByTestId('reveal-card')).toBeNull();
     expect((byId('answer-input') as HTMLInputElement).value).toBe('M');
@@ -269,11 +278,13 @@ describe('play screen (§7.2–§7.6), reduced motion', () => {
     await hit(user, 'popular');
     expect(attr('reveal-card', 'data-size')).toBe('card');
     expect(byId('reveal-note').textContent).toBe('Safe and correct: 30% of the club.');
+    await armed();
     await user.keyboard('{Escape}');
     expect(screen.queryByTestId('reveal-card')).toBeNull();
     expect(document.activeElement).toBe(byId('answer-input'));
     await hit(user, 'popular');
     expect(byId('reveal-dismiss').textContent).toBe('Close');
+    await armed();
     await user.click(byId('reveal-dismiss'));
     expect(screen.queryByTestId('reveal-card')).toBeNull();
     expect(document.activeElement).toBe(byId('answer-input'));
@@ -347,7 +358,10 @@ describe('play screen (§7.2–§7.6), reduced motion', () => {
 
 describe('shot animation (§8), motion on', () => {
   function type(value: string) {
-    if (screen.queryByTestId('reveal-card')) fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    if (screen.queryByTestId('reveal-card')) {
+      if (attr('reveal-card', 'data-armed') !== 'true') act(() => void vi.advanceTimersByTime(300)); // v4.1 guard
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    }
     const input = byId('answer-input');
     fireEvent.change(input, { target: { value } });
     fireEvent.submit(input.closest('form')!);
@@ -435,9 +449,13 @@ describe('v4: reveal dismissal, timer and timer setting (§3.6, §7.1, §7.5, §
     const user = userEvent.setup();
     await startPlay(user);
     await hit(user, 'rare');
-    // A click inside the panel does nothing, and keeps focus in the input.
+    await armed();
+    // v4.1: a click inside the panel pins it (no dismissal), and keeps focus in the input.
     await user.click(byId('reveal-title'));
     expect(byId('reveal-card')).toBeTruthy();
+    expect(attr('reveal-card', 'data-pinned')).toBe('true');
+    expect(byId('reveal-pinned').textContent).toBe('Pinned');
+    expect(document.activeElement).toBe(byId('answer-input'));
     // Focus somewhere that is not the input, as a mouse click on the page does on desktop.
     (document.activeElement as HTMLElement).blur();
     expect(document.activeElement).toBe(document.body);
@@ -451,11 +469,13 @@ describe('v4: reveal dismissal, timer and timer setting (§3.6, §7.1, §7.5, §
     const user = userEvent.setup();
     await startPlay(user);
     await hit(user, 'popular');
+    await armed();
     await user.click(byId('hole-progress'));
     expect(screen.queryByTestId('reveal-card')).toBeNull();
     expect(document.activeElement).toBe(byId('answer-input'));
 
     await hit(user, 'popular');
+    await armed();
     await user.click(byId('answer-submit'));
     expect(screen.queryByTestId('reveal-card')).toBeNull();
     expect(attr('stroke-count', 'data-strokes')).toBe('2');
@@ -463,12 +483,14 @@ describe('v4: reveal dismissal, timer and timer setting (§3.6, §7.1, §7.5, §
     expect(byId('question-prompt')).toBeTruthy();
 
     await hit(user, 'popular');
+    await armed();
     await user.keyboard('{Enter}'); // Enter only dismisses
     expect(screen.queryByTestId('reveal-card')).toBeNull();
     expect(attr('stroke-count', 'data-strokes')).toBe('3');
     expect(screen.queryByTestId('answer-error')).toBeNull();
 
     await hit(user, 'popular');
+    await armed();
     (document.activeElement as HTMLElement).blur();
     await user.click(byId('answer-input'));
     expect(screen.queryByTestId('reveal-card')).toBeNull();
@@ -552,7 +574,7 @@ describe('v4: reveal dismissal, timer and timer setting (§3.6, §7.1, §7.5, §
     expect(screen.queryByTestId('reveal-card')).toBeNull();
   });
 
-  it('Timer: Off → an untimed round: no ring, warning, announcer or description; "Untimed" tag; never times out; result says "Untimed round"', async () => {
+  it('Timer: Off → an untimed round: no ring, warning, announcer or description; "Untimed" tag; never times out; result says "Untimed round · not ranked"', async () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(byId('timer-toggle'));
@@ -572,8 +594,9 @@ describe('v4: reveal dismissal, timer and timer setting (§3.6, §7.1, §7.5, §
     await hit(user, 'popular');
     expect(attr('hole-result', 'data-timed')).toBe('false');
     expect(attr('hole-result', 'data-timeouts')).toBe('0');
-    expect(byId('result-timed-note').textContent).toBe('Untimed round');
-    expect(byId('result-timed-note').parentElement).toBe(byId('result-kicker').parentElement);
+    // v4.1 (AC83): result-unranked in the percentile's place; no percentile, sample note or result-timed-note.
+    expect(byId('result-unranked').textContent).toBe('Untimed round · not ranked');
+    for (const id of ['result-percentile', 'result-sample-note', 'result-timed-note']) expect(screen.queryByTestId(id)).toBeNull();
     await user.keyboard('{Enter}'); // Play again keeps the setting
     expect(attr('play-screen', 'data-timed')).toBe('false');
     expect(screen.queryByTestId('question-timer')).toBeNull();
@@ -595,3 +618,91 @@ describe('v4: reveal dismissal, timer and timer setting (§3.6, §7.1, §7.5, §
     expect(screen.queryByTestId('flight-note')).toBeNull();
   });
 });
+
+describe('v4.1: text events, Android keydown, guard, pin, last-shot (§7.5)', () => {
+  function landRare() {
+    vi.useFakeTimers();
+    render(<App />);
+    fireEvent.click(byId('tee-off'));
+    fireEvent.change(byId('answer-input'), { target: { value: 'Mayo' } });
+    fireEvent.submit(byId('answer-input').closest('form')!);
+    expect(attr('reveal-card', 'data-armed')).toBe('false');
+    act(() => void vi.advanceTimersByTime(299));
+    expect(attr('reveal-card', 'data-armed')).toBe('false');
+    act(() => void vi.advanceTimersByTime(1));
+    expect(attr('reveal-card', 'data-armed')).toBe('true');
+  }
+
+  it('a beforeinput/input event (IME commit, dictation) dismisses the reveal and keeps the text', () => {
+    landRare();
+    const input = byId('answer-input') as HTMLInputElement;
+    fireEvent(input, new InputEvent('beforeinput', { bubbles: true, data: 'Ohio', inputType: 'insertText' }));
+    expect(screen.queryByTestId('reveal-card')).toBeNull();
+    fireEvent.change(input, { target: { value: 'Ohio' } });
+    expect(input.value).toBe('Ohio');
+    expect(byId('question-prompt')).toBeTruthy();
+  });
+
+  it('a keydown with key "Unidentified" / keyCode 229 (Android) dismisses and focuses the input', () => {
+    landRare();
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.keyDown(document.body, { key: 'Unidentified', keyCode: 229 });
+    expect(screen.queryByTestId('reveal-card')).toBeNull();
+    expect(document.activeElement).toBe(byId('answer-input'));
+  });
+
+  it('a paste aimed at Close is prevented and its text appended to the input', () => {
+    landRare();
+    const close = byId('reveal-dismiss');
+    const ev = new Event('paste', { bubbles: true, cancelable: true }) as Event & { clipboardData: { getData: (t: string) => string } };
+    ev.clipboardData = { getData: (t: string) => (t === 'text/plain' ? 'Kerry' : '') };
+    act(() => void close.dispatchEvent(ev));
+    expect(ev.defaultPrevented).toBe(true);
+    expect(screen.queryByTestId('reveal-card')).toBeNull();
+    expect((byId('answer-input') as HTMLInputElement).value).toBe('Kerry');
+    expect(document.activeElement).toBe(byId('answer-input'));
+  });
+
+  it('a repeated Enter keydown is prevented (no submit); typing inside the guard lands at once and dismisses at +300', () => {
+    vi.useFakeTimers();
+    render(<App />);
+    fireEvent.click(byId('tee-off'));
+    const held = fireEvent.keyDown(byId('answer-input'), { key: 'Enter', repeat: true });
+    expect(held).toBe(false); // default prevented: no implicit submission
+    fireEvent.change(byId('answer-input'), { target: { value: 'Mayo' } });
+    fireEvent.submit(byId('answer-input').closest('form')!);
+    act(() => void vi.advanceTimersByTime(100));
+    fireEvent.keyDown(byId('answer-input'), { key: 'k' });
+    fireEvent.change(byId('answer-input'), { target: { value: 'k' } });
+    expect(byId('reveal-card')).toBeTruthy();
+    act(() => void vi.advanceTimersByTime(199));
+    expect(byId('reveal-card')).toBeTruthy();
+    act(() => void vi.advanceTimersByTime(1));
+    expect(screen.queryByTestId('reveal-card')).toBeNull();
+    expect((byId('answer-input') as HTMLInputElement).value).toBe('k');
+    expect(attr('question-timer', 'data-time-left')).toBe('20');
+    expect(attr('question-timer', 'data-timer-state')).toBe('running');
+  });
+
+  it('pin: a pointerdown on the panel shows "Pinned" and stops the countdown; last-shot shows after dismissal, plain text', () => {
+    landRare();
+    fireEvent.pointerDown(byId('reveal-title'), { pointerType: 'touch' });
+    expect(attr('reveal-card', 'data-pinned')).toBe('true');
+    expect(attr('reveal-card', 'data-dismiss-paused')).toBe('true');
+    expect(byId('reveal-pinned').textContent).toBe('Pinned');
+    act(() => void vi.advanceTimersByTime(60000));
+    expect(byId('reveal-card')).toBeTruthy();
+    expect(screen.queryByTestId('last-shot')).toBeNull();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    expect(screen.queryByTestId('reveal-card')).toBeNull();
+    const line = byId('last-shot');
+    expect(line.textContent).toBe('Last shot: “Mayo”, 2.6% of players.');
+    expect(line.getAttribute('role')).toBeNull();
+    expect(line.getAttribute('aria-live')).toBeNull();
+    // An empty submit: the error takes the slot.
+    fireEvent.submit(byId('answer-input').closest('form')!);
+    expect(byId('answer-error')).toBeTruthy();
+    expect(screen.queryByTestId('last-shot')).toBeNull();
+  });
+});
+

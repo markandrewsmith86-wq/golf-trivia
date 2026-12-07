@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { animationPlan, counterAt } from './anim';
 import {
   FRAMING,
+  UNRANKED_NOTE,
+  lastShotText,
   pct,
   percentile,
   resultLast,
@@ -47,17 +49,26 @@ const PAR = [ans(0, 'popular'), ans(1, 'rare'), ans(2, 'common'), ans(3, 'popula
 const BOGEY = [ans(0, 'legendary'), 'xyzzy', 'W', ans(2, 'popular'), ans(3, 'popular')];
 
 describe('display helpers (§7.5, §7.6)', () => {
-  it('AC31: pct, percentile, the bogey-route tally "4 of 5 correct" and the result note', () => {
+  it('AC31: pct, percentile, the bogey-route tally "4 of 5 correct", the timeout tally "3 of 4 correct · 1 timed out" and the result note', () => {
     expect([26, 3, 412, 0, 1000].map((c) => pct(c, 1000))).toEqual(['2.6%', '0.3%', '41.2%', '0.0%', '100.0%']);
     expect([3, 4, 5, 6, 7, 8, 9].map((s) => percentile(s))).toEqual([94, 73, 44, 22, 11, 4, 0]);
     const s = last(play(BOGEY));
     expect(s).toMatchObject({ holed: true, strokes: 5, correct: 4, answered: 5 });
     expect(tallyText(s.correct, s.answered)).toBe('4 of 5 correct');
+    expect(tallyText(s.correct, s.answered, s.timeouts)).toBe('4 of 5 correct'); // no suffix when T = 0 (v4.1)
     // §10.5: Rare, timeout (water), Uncommon, Popular putt → 3 of 4 (the timeout counts in M).
     const afterTimeout = timedOut(play([ans(0, 'rare')])[0]);
     const t = last(play([ans(2, 'uncommon'), ans(3, 'popular')], afterTimeout));
     expect(t).toMatchObject({ holed: true, strokes: 5, penalties: 1, correct: 3, answered: 4, timeouts: 1 });
-    expect(tallyText(t.correct, t.answered)).toBe('3 of 4 correct');
+    expect(tallyText(t.correct, t.answered, t.timeouts)).toBe('3 of 4 correct · 1 timed out');
+    // v4.1: 9 timeouts from the tee → picked up, "0 of 9 correct · 9 timed out" (one line, ≤ 30 characters).
+    let p = initialState();
+    for (let i = 0; i < 9; i++) p = timedOut(p);
+    expect(p).toMatchObject({ pickedUp: true, strokes: 9, correct: 0, answered: 9, timeouts: 9 });
+    const nine = tallyText(p.correct, p.answered, p.timeouts);
+    expect(nine).toBe('0 of 9 correct · 9 timed out');
+    expect(nine.length).toBeLessThanOrEqual(30);
+    expect(UNRANKED_NOTE).toBe('Untimed round · not ranked');
     expect(resultNote(3, 3, 3)).toBe('Every answer right.');
     expect(resultNote(4, 4, 4)).toBe('Every answer right.');
     expect(resultNote(6, 6, 6)).toBe('Every answer right. Rarer picks fly further.');
@@ -268,5 +279,25 @@ describe('reveal copy helper (§7.5)', () => {
       expect(s.lastShot!.message).not.toContain('+0 yds');
     }
     for (const r of seen) for (const v of strings(r)) expect(v).not.toContain('+0 yds');
+  });
+});
+
+describe('last-shot line (§7.5, v4.1)', () => {
+  it('AC92 (helper): a correct full shot gives "Last shot: “{canonical}”, {pct} of players." plus the fact; misses, escapes, timeouts and putts give none', () => {
+    // Offaly (Legendary, 2 of 1000, with a fact).
+    const offaly = play(['offaly'])[0];
+    expect(lastShotText(offaly.lastShot)).toBe("Last shot: “Offaly”, 0.2% of players. Offaly was known as King's County until 1922.");
+    // Birdie stroke 1 (Rare, no fact): the same pct the reveal showed.
+    const mayo = play([ans(0, 'rare')])[0];
+    expect(lastShotText(mayo.lastShot)).toBe('Last shot: “Mayo”, 2.6% of players.');
+    expect(reveal(mayo)!.share).toBe('2.6% of players gave this answer');
+    // None for a miss, a timeout, an escape (right or wrong) or a putt.
+    const bogey = play(BOGEY);
+    expect(lastShotText(bogey[1].lastShot)).toBeNull(); // miss into the bunker
+    expect(lastShotText(bogey[2].lastShot)).toBeNull(); // escape
+    expect(lastShotText(timedOut(initialState()).lastShot)).toBeNull();
+    expect(lastShotText(last(play(BIRDIE)).lastShot)).toBeNull(); // the holing putt
+    expect(lastShotText(play(['xyzzy'])[0].lastShot)).toBeNull();
+    expect(lastShotText(undefined)).toBeNull();
   });
 });

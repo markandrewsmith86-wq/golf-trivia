@@ -604,6 +604,14 @@ ul {
   font-family: var(--font-display);
 }
 
+/* v4.1: the last correct shot's share % and fact, in the error's slot (§7.2, §7.5). Not a live region. */
+.last-shot {
+  margin-top: 4px;
+  color: var(--parchment);
+  font-size: 13px;
+  line-height: 18px;
+}
+
 .error {
   margin-top: 4px;
   color: var(--error);
@@ -721,15 +729,46 @@ ul {
   cursor: pointer;
 }
 
+/* v4.1: the mirror of Close in the top-left corner while the reveal is pinned; no added height. */
+.reveal-pinned {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 36px;
+  max-width: 56px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  color: var(--parchment);
+  font: 700 12px/1 var(--font-body);
+  white-space: nowrap;
+}
+
 .reveal-title {
-  padding: 0 44px;
+  /* Margin, not padding: the title's box stays clear of the Close and Pinned corners (AC91). */
+  margin: 0 44px;
   font-family: var(--font-display);
   font-weight: 700;
   font-size: 34px;
   line-height: 1.05;
 }
 
-.size-hero .reveal-title {
+.size-hero /* v4.1: the mirror of Close in the top-left corner while the reveal is pinned; no added height. */
+.reveal-pinned {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 36px;
+  max-width: 56px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  color: var(--parchment);
+  font: 700 12px/1 var(--font-body);
+  white-space: nowrap;
+}
+
+.reveal-title {
   font-size: 46px;
 }
 
@@ -829,18 +868,12 @@ ul {
   gap: 2px;
 }
 
-.result-kicker-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.result-timed-note {
-  font-size: 12px;
-  line-height: 16px;
-  font-weight: 700;
+/* v4.1: untimed rounds show this in the percentile's place (§7.6). */
+.result-unranked {
+  font-size: 13px;
+  line-height: 18px;
   color: var(--parchment);
+  white-space: nowrap;
 }
 
 .result-last {

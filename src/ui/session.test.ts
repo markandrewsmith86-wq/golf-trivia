@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { isOver } from '../game/engine';
-import { initialSession, reducer, timerDisplay, type Action, type UiState } from './session';
+import { initialSession, reducer, revealArmAt, revealDeadlineOf, timerDisplay, type Action, type UiState } from './session';
 
 /** Run actions in order; returns the final state. */
 const run = (ui: UiState, ...actions: Action[]) => actions.reduce(reducer, ui);
@@ -44,7 +44,7 @@ describe('play session: question clock and reveal lifetime (§3.6, §7.5, §8.1)
     expect(timerDisplay(ui, 6300)).toMatchObject({ secondsLeft: 20, state: 'paused' });
   });
 
-  it('boundary: a submit at 19 999 ms is an answer; at 20 000 ms the timeout wins and the typed text is discarded', () => {
+  it('AC75 (reducer): a submit at 19 999 ms is an answer; a submit at 20 000 ms, before the expiry timer has fired, is the timeout and the typed text is discarded', () => {
     const ok = run(start(true, 0), type('Mayo'), submit(19999));
     expect(ok.game.lastShot).toMatchObject({ tier: 'rare', timeout: false });
     const late = run(start(true, 0), type('Mayo'), submit(20000));
@@ -156,5 +156,130 @@ describe('play session: question clock and reveal lifetime (§3.6, §7.5, §8.1)
       check(ui);
       expect(ui.clockStart).toBe(t);
     }
+  });
+});
+
+describe('v4.1: reveal guard, pin, hidden tab and blur, untimed reveal, last-shot (§7.5)', () => {
+  /** A Rare first shot (birdie stroke 1), landed at `at` with reduced motion. */
+  const landedAt = (at: number, timed = true) => run(start(timed, 0), type('Mayo'), submit(at));
+  const page = (now: number, p: { hidden?: boolean; blurred?: boolean }): Action => ({ type: 'page', now, ...p });
+
+  it('AC89: for 300 ms every non-text trigger is ignored; text lands and the reveal goes when the guard ends; arm at +300', () => {
+    const ui = landedAt(1000);
+    expect(ui).toMatchObject({ revealAt: 1000, revealArmed: false, revealQueued: false });
+    expect(revealArmAt(ui)).toBe(1300);
+    // Enter at +0 and +150, Escape/click/Close/focus (dismiss) at +100: ignored, no stroke, no error.
+    for (const a of [submit(1000), submit(1150), { type: 'dismiss', now: 1100, focus: true } as Action]) {
+      const after = reducer(ui, a);
+      expect(after.reveal).not.toBeNull();
+      expect(after.game.strokes).toBe(1);
+      expect(after.emptyError).toBe(false);
+    }
+    // Arm: early is ignored, at +300 data-armed turns true; then Enter dismisses (no stroke).
+    expect(reducer(ui, { type: 'arm', now: 1299 })).toBe(ui);
+    const armedUi = reducer(ui, { type: 'arm', now: 1300 });
+    expect(armedUi.revealArmed).toBe(true);
+    expect(revealArmAt(armedUi)).toBeNull();
+    const dismissed = reducer(armedUi, submit(1300));
+    expect(dismissed).toMatchObject({ reveal: null, clockStart: 1300 });
+    expect(dismissed.game.strokes).toBe(1);
+    // Typing at +100: the text is kept (it landed natively) and the reveal goes at +300, clock running at 20.
+    const typed = run(ui, { type: 'dismiss', now: 1100, focus: false, text: true }, type('k'));
+    expect(typed).toMatchObject({ revealQueued: true, input: 'k' });
+    expect(typed.reveal).not.toBeNull();
+    const gone = reducer(typed, { type: 'arm', now: 1300 });
+    expect(gone).toMatchObject({ reveal: null, input: 'k', clockStart: 1300 });
+    expect(timerDisplay(gone, 1300)).toMatchObject({ secondsLeft: 20, state: 'running' });
+    // The guard runs inside the 6 s: removal is still at +6000.
+    expect(revealDeadlineOf(armedUi)).toBe(7000);
+  });
+
+  it('AC88: a hidden tab or a blurred window pauses the reveal (not the question clock); it resumes with max(left, 2000)', () => {
+    // Hidden at +1000 for 60 s, then visible: 5000 ms were left.
+    let ui = reducer(landedAt(0), page(1000, { hidden: true }));
+    expect(ui.reveal!.runningSince).toBeNull();
+    expect(revealDeadlineOf(ui)).toBeNull();
+    expect(reducer(ui, { type: 'revealExpire', now: 61000 }).reveal).not.toBeNull();
+    expect(timerDisplay(ui, 61000)).toMatchObject({ state: 'paused', secondsLeft: 20 });
+    expect(reducer(ui, { type: 'timeout', motionOn: false, now: 61000 })).toBe(ui); // no question clock to expire
+    ui = reducer(ui, page(61000, { hidden: false }));
+    expect(revealDeadlineOf(ui)).toBe(66000);
+    // Blur at +5500, focus 30 s later: the 2000 ms minimum.
+    let b = reducer(landedAt(0), page(5500, { blurred: true }));
+    b = reducer(b, page(35500, { blurred: false }));
+    expect(revealDeadlineOf(b)).toBe(37500);
+    // Paused while any reason holds: hidden +1000, blur +2000, visible +3000 (still paused), focus +4000 (resumes).
+    let m = run(landedAt(0), page(1000, { hidden: true }), page(2000, { blurred: true }), page(3000, { hidden: false }));
+    expect(m.reveal!.runningSince).toBeNull();
+    m = reducer(m, page(4000, { blurred: false }));
+    expect(revealDeadlineOf(m)).toBe(9000);
+    // A landing while hidden starts paused; visible again → the full 6 s from then.
+    let h = run(start(true, 0), page(100, { hidden: true }), type('Mayo'), submit(1000, true));
+    h = reducer(h, { type: 'land', flightId: h.flightId, now: 2300 });
+    expect(h.reveal).toEqual({ leftMs: 6000, runningSince: null });
+    h = reducer(h, page(12300, { hidden: false }));
+    expect(revealDeadlineOf(h)).toBe(18300);
+    // Anti-cheat kept: once a question is shown its clock runs in a hidden tab, and its Time's up reveal starts paused.
+    let q = run(landedAt(0), { type: 'arm', now: 300 }, submit(500)); // dismissed: question shown, clock from 500
+    q = reducer(q, page(600, { hidden: true }));
+    expect(q.clockStart).toBe(500);
+    q = reducer(q, { type: 'timeout', motionOn: false, now: 20500 });
+    expect(q.game.lastShot).toMatchObject({ timeout: true });
+    expect(q.reveal).toEqual({ leftMs: 6000, runningSince: null });
+    // The page state survives Play again / Tee off.
+    expect(reducer(q, { type: 'reset', now: 30000 }).pageHidden).toBe(true);
+  });
+
+  it('AC91: a tap on the panel pins it (countdown stopped for good, no toggle); any dismiss trigger still closes it', () => {
+    let ui = reducer(landedAt(0), { type: 'pin', now: 1000 });
+    expect(ui).toMatchObject({ revealPinned: true });
+    expect(ui.reveal!.runningSince).toBeNull();
+    expect(revealDeadlineOf(ui)).toBeNull();
+    expect(reducer(ui, { type: 'revealExpire', now: 61000 }).reveal).not.toBeNull();
+    expect(timerDisplay(ui, 61000)).toMatchObject({ state: 'paused', secondsLeft: 20 });
+    expect(reducer(ui, { type: 'pin', now: 2000 })).toBe(ui); // a second tap does nothing
+    // Hover off, focus out, tab visible again: still pinned and paused.
+    ui = run(ui, { type: 'revealHover', on: true, now: 3000 }, { type: 'revealHover', on: false, now: 4000 }, page(5000, { hidden: true }), page(6000, { hidden: false }));
+    expect(ui.reveal!.runningSince).toBeNull();
+    // Dismissed by Enter, Escape/click/focus/Close, or typing.
+    expect(reducer(ui, submit(7000)).reveal).toBeNull();
+    expect(reducer(ui, { type: 'dismiss', now: 7000, focus: true }).reveal).toBeNull();
+    expect(reducer(ui, { type: 'dismiss', now: 7000, focus: false, text: true }).reveal).toBeNull();
+    // The prompt stays hidden while pinned: no question clock.
+    expect(ui.clockStart).toBeNull();
+  });
+
+  it('AC90: an untimed round\'s reveal never auto-dismisses and cannot be pinned; Enter after arming dismisses it', () => {
+    const ui = landedAt(1000, false);
+    expect(revealDeadlineOf(ui)).toBeNull();
+    expect(reducer(ui, { type: 'revealExpire', now: 121000 }).reveal).not.toBeNull();
+    expect(reducer(ui, { type: 'pin', now: 2000 })).toBe(ui);
+    const gone = run(ui, { type: 'arm', now: 1300 }, submit(121000));
+    expect(gone.reveal).toBeNull();
+    expect(gone.clockStart).toBeNull();
+    expect(gone.game.strokes).toBe(1);
+    // The same after a wrong answer at the tee.
+    const miss = run(start(false, 0), type('xyzzy'), submit(1000));
+    expect(revealDeadlineOf(miss)).toBeNull();
+  });
+
+  it('AC92 (session): last-shot after a correct full shot\'s reveal is dismissed, by any trigger; gone at the next stroke; none after a miss, escape or timeout', () => {
+    const shown = run(landedAt(0), { type: 'revealExpire', now: 6000 });
+    expect(shown.lastShotShown).toBe(true);
+    expect(run(landedAt(0), { type: 'arm', now: 300 }, submit(400)).lastShotShown).toBe(true);
+    expect(landedAt(0).lastShotShown).toBe(false); // never while the reveal is up
+    // Empty submit: the error takes the slot (the UI renders one or the other); the next stroke clears it.
+    const err = reducer(shown, submit(7000));
+    expect(err).toMatchObject({ emptyError: true, lastShotShown: true });
+    const next = run(err, type('Massachusetts'), submit(8000, true));
+    expect(next.lastShotShown).toBe(false);
+    // A miss, an escape and a timeout show none.
+    const miss = run(start(true, 0), type('xyzzy'), submit(1000), { type: 'revealExpire', now: 7000 });
+    expect(miss.lastShotShown).toBe(false);
+    const bunker = run(start(true, 0), type('Offaly'), submit(1000), { type: 'revealExpire', now: 7000 }, type('xyzzy'), submit(8000), { type: 'revealExpire', now: 14000 });
+    expect(bunker.shown.lie).toBe('bunker');
+    expect(bunker.lastShotShown).toBe(false);
+    const timedOutUi = run(start(true, 0), { type: 'timeout', motionOn: false, now: 20000 }, { type: 'revealExpire', now: 26000 });
+    expect(timedOutUi.lastShotShown).toBe(false);
   });
 });

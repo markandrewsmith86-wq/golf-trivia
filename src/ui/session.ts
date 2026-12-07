@@ -5,11 +5,12 @@
  * and Playwright's `page.clock` drives the app through the same code.
  */
 import { animationPlan, type AnimKind } from '../game/anim';
+import { lastShotText } from '../game/display';
 import { initialState, isOver, restart, submitAnswer, timeoutAnswer, type GameState } from '../game/engine';
 import {
   questionLimitMs,
   announceText,
-
+  REVEAL_GUARD_MS,
   revealDeadline,
   revealPause,
   revealResume,
@@ -42,6 +43,19 @@ export interface UiState {
   /** Pause causes: a mouse/pen pointer over the panel, focus inside it. */
   revealHover: boolean;
   revealFocus: boolean;
+  /** (v4.1) When the reveal appeared (landing render, performance.now), for the 300 ms guard; null with no reveal. */
+  revealAt: number | null;
+  /** (v4.1) `data-armed`: false for the first 300 ms of a reveal (§7.5 Guard). */
+  revealArmed: boolean;
+  /** (v4.1) Text was typed during the guard: the reveal goes as soon as it is armed. */
+  revealQueued: boolean;
+  /** (v4.1) Pinned by a tap or click on the panel (timed rounds): the countdown stops for good. */
+  revealPinned: boolean;
+  /** (v4.1) Page-level pause causes, tracked all the time: `document.hidden`, and window blur → focus. */
+  pageHidden: boolean;
+  windowBlurred: boolean;
+  /** (v4.1) `last-shot` shows: set when a correct full shot's reveal is dismissed, cleared at the next stroke. */
+  lastShotShown: boolean;
   /** When the current question's clock started (performance.now), or null when it is not running. */
   clockStart: number | null;
   /** Time left when the last question's clock stopped (frozen display, announcement), until a question is shown. */
@@ -59,12 +73,30 @@ export type Action =
   | { type: 'submit'; motionOn: boolean; now: number }
   | { type: 'timeout'; motionOn: boolean; now: number }
   | { type: 'land'; flightId: number; now: number }
-  | { type: 'dismiss'; now: number; focus: boolean }
+  /**
+   * A dismiss trigger (§7.5). `text` (v4.1): typing or a text event (triggers 2 and 2b), which during the
+   * 300 ms guard is kept (the text lands natively) and dismisses when the guard ends; every other trigger
+   * is ignored during the guard.
+   */
+  | { type: 'dismiss'; now: number; focus: boolean; text?: boolean }
+  | { type: 'arm'; now: number }
+  | { type: 'pin'; now: number }
+  | { type: 'page'; now: number; hidden?: boolean; blurred?: boolean }
   | { type: 'revealExpire'; now: number }
   | { type: 'revealHover'; on: boolean; now: number }
   | { type: 'revealFocus'; on: boolean; now: number };
 
-export function freshSession(screen: UiState['screen'], game: GameState, now: number, focusTick = 0, flightId = 0): UiState {
+/** Page-level state carried from one session to the next (Tee off, Play again). */
+type PageState = Pick<UiState, 'pageHidden' | 'windowBlurred'>;
+
+export function freshSession(
+  screen: UiState['screen'],
+  game: GameState,
+  now: number,
+  focusTick = 0,
+  flightId = 0,
+  page: PageState = { pageHidden: false, windowBlurred: false },
+): UiState {
   return {
     screen,
     game,
@@ -76,6 +108,13 @@ export function freshSession(screen: UiState['screen'], game: GameState, now: nu
     reveal: null,
     revealHover: false,
     revealFocus: false,
+    revealAt: null,
+    revealArmed: false,
+    revealQueued: false,
+    revealPinned: false,
+    pageHidden: page.pageHidden,
+    windowBlurred: page.windowBlurred,
+    lastShotShown: false,
     // The clock starts when the question is shown with the input ready: Tee off and Play again.
     clockStart: screen === 'play' && game.timed && !isOver(game) ? now : null,
     stoppedLeftMs: null,
@@ -91,6 +130,26 @@ export function initialSession(): UiState {
 /** The running question's limit in ms. */
 export function sessionLimitMs(ui: UiState): number {
   return limitOf(ui.game);
+}
+
+/** (v4.1) Whether any pause reason holds for the reveal (§7.5 Pause), or it is pinned. */
+export function revealHeld(ui: Pick<UiState, 'revealHover' | 'revealFocus' | 'pageHidden' | 'windowBlurred' | 'revealPinned'>): boolean {
+  return ui.revealHover || ui.revealFocus || ui.pageHidden || ui.windowBlurred || ui.revealPinned;
+}
+
+/**
+ * When the reveal goes by itself (absolute performance.now), or null: no reveal, paused, pinned, or an
+ * untimed round, whose reveal never auto-dismisses (v4.1).
+ */
+export function revealDeadlineOf(ui: UiState): number | null {
+  if (!ui.reveal || ui.phase === 'flying' || !ui.shown.timed || ui.revealPinned) return null;
+  return revealDeadline(ui.reveal);
+}
+
+/** (v4.1) When the 300 ms guard ends (absolute), or null when there is no unarmed reveal. */
+export function revealArmAt(ui: UiState): number | null {
+  if (!ui.reveal || ui.phase === 'flying' || ui.revealArmed || ui.revealAt === null) return null;
+  return ui.revealAt + REVEAL_GUARD_MS;
 }
 
 /** Elapsed time on the running question clock, or null. */
@@ -117,6 +176,11 @@ function play(ui: UiState, next: GameState, motionOn: boolean, now: number, time
     animKind: plan.kind,
     flightId: ui.flightId + 1,
     reveal: null,
+    revealAt: null,
+    revealArmed: false,
+    revealQueued: false,
+    revealPinned: false,
+    lastShotShown: false,
   };
   if (plan.landMs === 0) return land(base, now);
   return { ...base, phase: 'flying' };
@@ -125,14 +189,21 @@ function play(ui: UiState, next: GameState, motionOn: boolean, now: number, time
 /** The landing render (§8.1 step 3): the judged state, the reveal and its 6 s countdown, or the finished screen. */
 function land(ui: UiState, now: number): UiState {
   const over = isOver(ui.game);
+  // A reveal that appears in a hidden tab or a blurred window starts paused (v4.1).
+  const held = ui.pageHidden || ui.windowBlurred;
+  const clock = over ? null : held ? revealPause(revealStart(now), now) : revealStart(now);
   return {
     ...ui,
     shown: ui.game,
     phase: 'landed',
     input: '',
-    reveal: over ? null : revealStart(now),
+    reveal: clock,
     revealHover: false,
     revealFocus: false,
+    revealAt: over ? null : now,
+    revealArmed: false,
+    revealQueued: false,
+    revealPinned: false,
     focusTick: ui.focusTick + 1,
   };
 }
@@ -146,20 +217,39 @@ function dismiss(ui: UiState, now: number, focus: boolean): UiState {
     reveal: null,
     revealHover: false,
     revealFocus: false,
+    revealAt: null,
+    revealArmed: false,
+    revealQueued: false,
+    revealPinned: false,
+    // v4.1: the share % and fact of a correct full shot stay in `last-shot` until the next stroke.
+    lastShotShown: lastShotText(ui.shown.lastShot) !== null,
     clockStart: showQuestion && ui.shown.timed ? now : null,
     stoppedLeftMs: null,
     focusTick: focus ? ui.focusTick + 1 : ui.focusTick,
   };
 }
 
-function setPause(ui: UiState, hover: boolean, focus: boolean, now: number): UiState {
-  if (!ui.reveal) return ui;
-  const wasPaused = ui.revealHover || ui.revealFocus;
-  const paused = hover || focus;
+/** Whether the reveal is past its 300 ms guard at `now` (v4.1). */
+const armed = (ui: UiState, now: number) => ui.revealArmed || (ui.revealAt !== null && now - ui.revealAt >= REVEAL_GUARD_MS);
+
+/** A dismiss trigger, through the 300 ms guard (§7.5 Guard, v4.1). */
+function guardedDismiss(ui: UiState, now: number, focus: boolean, text: boolean): UiState {
+  if (!ui.reveal || ui.phase === 'flying') return ui;
+  if (armed(ui, now)) return dismiss(ui, now, focus);
+  // In the guard: typed text has landed in the input already; the reveal goes when the guard ends.
+  return text && !ui.revealQueued ? { ...ui, revealQueued: true } : ui;
+}
+
+/** Apply a change of pause causes: pause when the first starts, resume (≥ 2 s) when the last ends. */
+function withCauses(ui: UiState, next: Partial<PageState & Pick<UiState, 'revealHover' | 'revealFocus' | 'revealPinned'>>, now: number): UiState {
+  const after = { ...ui, ...next };
+  if (!ui.reveal || ui.phase === 'flying') return after;
+  const was = revealHeld(ui);
+  const is = revealHeld(after);
   let reveal = ui.reveal;
-  if (paused && !wasPaused) reveal = revealPause(reveal, now);
-  if (!paused && wasPaused) reveal = revealResume(reveal, now);
-  return { ...ui, reveal, revealHover: hover, revealFocus: focus };
+  if (is && !was) reveal = revealPause(reveal, now);
+  if (!is && was) reveal = revealResume(reveal, now);
+  return { ...after, reveal };
 }
 
 function timeout(ui: UiState, motionOn: boolean, now: number): UiState {
@@ -171,18 +261,21 @@ function timeout(ui: UiState, motionOn: boolean, now: number): UiState {
   return play(ui, r.state, motionOn, now, true, '');
 }
 
+const carryPage = (ui: UiState): PageState => ({ pageHidden: ui.pageHidden, windowBlurred: ui.windowBlurred });
+
 export function reducer(ui: UiState, action: Action): UiState {
   switch (action.type) {
     case 'start':
-      return freshSession('play', initialState({ timed: action.timed }), action.now, ui.focusTick + 1);
+      return freshSession('play', initialState({ timed: action.timed }), action.now, ui.focusTick + 1, 0, carryPage(ui));
     case 'reset':
-      return freshSession('play', restart(ui.game), action.now, ui.focusTick + 1, ui.flightId + 1);
+      return freshSession('play', restart(ui.game), action.now, ui.focusTick + 1, ui.flightId + 1, carryPage(ui));
     case 'input':
       if (ui.phase === 'flying') return ui;
       return { ...ui, input: action.value };
     case 'submit': {
       if (ui.phase === 'flying') return ui; // input lock (§8.1)
-      if (ui.reveal) return dismiss(ui, action.now, true); // Enter/Hit only dismisses (§7.5 trigger 6)
+      // Enter/Hit only dismisses (§7.5 trigger 6), and not during the 300 ms guard (v4.1).
+      if (ui.reveal) return guardedDismiss(ui, action.now, true, false);
       // At 20000 ms the timeout wins, even if the timer callback has not run yet (§3.6 rule 3).
       const elapsed = clockElapsed(ui, action.now);
       if (elapsed !== null && elapsed >= limitOf(ui.game)) return timeout(ui, action.motionOn, action.now);
@@ -196,17 +289,33 @@ export function reducer(ui: UiState, action: Action): UiState {
       if (ui.phase !== 'flying' || action.flightId !== ui.flightId) return ui;
       return land(ui, action.now);
     case 'dismiss':
-      return dismiss(ui, action.now, action.focus);
+      return guardedDismiss(ui, action.now, action.focus, action.text === true);
+    case 'arm': {
+      if (!ui.reveal || ui.phase === 'flying' || ui.revealArmed || !armed(ui, action.now)) return ui;
+      return ui.revealQueued ? dismiss(ui, action.now, true) : { ...ui, revealArmed: true };
+    }
+    case 'pin':
+      // Timed rounds only; a second tap does nothing (no toggle). Untimed: nothing to pin (§7.5 Pin).
+      if (!ui.reveal || ui.phase === 'flying' || !ui.shown.timed || ui.revealPinned) return ui;
+      return withCauses(ui, { revealPinned: true }, action.now);
+    case 'page': {
+      const next: Partial<PageState> = {};
+      if (action.hidden !== undefined) next.pageHidden = action.hidden;
+      if (action.blurred !== undefined) next.windowBlurred = action.blurred;
+      if ((next.pageHidden ?? ui.pageHidden) === ui.pageHidden && (next.windowBlurred ?? ui.windowBlurred) === ui.windowBlurred) return ui;
+      return withCauses(ui, next, action.now);
+    }
     case 'revealExpire': {
-      if (!ui.reveal) return ui;
-      const deadline = revealDeadline(ui.reveal);
+      const deadline = revealDeadlineOf(ui);
       if (deadline === null || action.now < deadline) return ui;
       return dismiss(ui, action.now, true);
     }
     case 'revealHover':
-      return setPause(ui, action.on, ui.revealFocus, action.now);
+      if (!ui.reveal || ui.revealHover === action.on) return ui;
+      return withCauses(ui, { revealHover: action.on }, action.now);
     case 'revealFocus':
-      return setPause(ui, ui.revealHover, action.on, action.now);
+      if (!ui.reveal || ui.revealFocus === action.on) return ui;
+      return withCauses(ui, { revealFocus: action.on }, action.now);
   }
 }
 
