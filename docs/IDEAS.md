@@ -14,7 +14,13 @@ Owner ideas not yet scheduled into a milestone. Each needs a designer spec and o
 - Pro-golfer matches: use only the player's name and a verifiable public score (tournament, year, round), with a source recorded, like the question fact-checking rule. No portraits, likenesses, signatures or wording that suggests the player or a tour endorses the game.
 - Get a legal check on naming real courses and players in a commercial game before launch (trademark, publicity rights, and any club or tour licensing).
 
-**Open questions for the owner:**
-- One featured course per day, or a library of courses people choose from?
-- Is the pro match per hole or per full round? Per round needs 18-hole courses (the daily round is 3 holes today).
-- Where do scores come from? Historical tournament scorecards need a reliable, licensable data source.
+**Owner answers (2026-12-07):**
+- One course per day.
+- Several game modes on that course: **Blitz** (3 holes), **Front 9**, and the **Full course** (18). Today's product rule is a 3-hole daily round, so this changes CLAUDE.md when it is scheduled (proposed for M4, where the daily round is built). Each mode would need its own leaderboard.
+- Pro scores are a background database, not a daily feed. At the end of a round, a random card pulls from any stored pro score that matches the player's score, showing only basic information.
+- Source: research needed; Wikipedia or similar public sources suggested.
+
+**Notes on the data source (for the research task):**
+- Scores are facts and are fine to store. Wikipedia text is CC BY-SA, so copy only the facts (player, event, year, round, score) and keep a source URL on each record.
+- Wikipedia usually gives round totals (e.g. "a 66 in round 2"), rarely hole-by-hole scores. That suits the Full course mode. Matching Blitz or Front 9 needs per-hole scorecards, which mostly come from tour scoring systems that need a licence. Fallback for short modes: match the score relative to par on a famous single hole when it is documented, or show the cards for full rounds only.
+- Every record is fact-checked and marked `status: draft` until verified, like the questions.
