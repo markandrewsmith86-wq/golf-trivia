@@ -8,7 +8,7 @@ A daily trivia game played on golf courses. Every correct answer is a shot; the 
 - Shot distance = club max × rarity multiplier. Clubs: Driver 280 yds, Iron 180, Wedge 100, Putter (within 30 yds of the pin; any right answer holes out).
 - Rarity tiers (share of that day's players giving the same correct answer): under 1% = 100%, 1–5% = 85%, 5–20% = 65%, 20–40% = 45%, over 40% = 30%. Wrong answer = 0% and the hole's hazard.
 - Hazards: bunker = one hard single-answer question to escape; water = one penalty stroke; rough = next shot at 70% distance.
-- Timed questions (owner-directed 2026-12-07): every question runs against a visible countdown to add pressure; running out of time counts as a wrong answer. The clock never runs during ball flight or reveals. Exact seconds and accessibility handling are set in the spec and logged in DECISIONS.md.
+- Timed questions (owner-directed 2026-12-07): every question runs against a visible countdown to add pressure; running out of time counts as a wrong answer. The clock never runs during ball flight or reveals. Exact seconds are set in the spec. Players may turn the timer off (accessibility); an untimed round never enters the global leaderboard, only private friends/family/team leaderboards (owner decision 2026-12-07).
 - Art: 2D painterly pixel art (chunky pixels, watercolour palette, ink outlines). After each answer the ball flies its arc, a yardage counter ticks up, and the camera follows the ball and zooms in on its lie.
 
 ## Hard limits (never do these)
