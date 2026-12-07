@@ -4,7 +4,7 @@ Each milestone runs the gauntlet loop: game-designer → engineer → playtester
 
 | # | Milestone | Status |
 |---|-----------|--------|
-| M1 | Core loop (local, no backend) | Loop 4 in progress (owner feedback: timed questions, auto-dismissing reveal) |
+| M1 | Core loop (local, no backend) | Loop 5 in progress (last allowed loop) |
 | M2 | Hole art and ball flight | Not started |
 | M3 | Question modes and answer matching | Not started |
 | M4 | Daily round and live rarity | Not started |
@@ -39,5 +39,6 @@ Emoji share card with no spoilers (an untimed round is marked as untimed on the 
 - M1 loop 3 · designer: spec v3 (67 criteria; full-bleed hole, status line, reveal overlay) · engineer: 97 unit tests green · playtester: **67/67 PASS**, 37 e2e · critic: **PASS** (spec 4, code 4, a11y 4, art 4, hard limits 5, fun 4). Carry-overs for M2: short-viewport layout (<628 px tall: pin under header, reveal overflow; 320 px header clip); reveal placement away from the ball and plates; merge hole-out reveal into one finished screen; status separator at line wrap; flight gap in the sheet.
 - M1 loop 4 · owner played the loop-3 build and asked for an auto-dismissing reveal and timed questions; then ruled that the timer can be turned off, with untimed rounds kept off the global leaderboard · designer: spec v4 (86 criteria): 20 s per question (proposal), timeout = wrong answer, Timer On/Off before Tee off, 6 s reveal with pause, reveal away from the ball, one finished screen; short viewports deferred to M2.
 
-**M1 status: loop 4 (owner feedback) in progress.**
+**M1 status: loop 5 (last allowed loop) in progress.**
 - M1 loop 4 (owner feedback: timer, reveal auto-dismiss, answer-free prompts) · designer: spec v4 (87 criteria) · engineer: 122 unit tests; desktop bug root cause = focus lost to body, so keys never reached the input · playtester: **87/87 PASS**, 97 e2e · critic: **FAIL** (spec 4, code 4, a11y 3, art 4, hard limits 5, fun 3). Blockers: paste/dictation/Android IME text enters the input with the reveal still up; reveal auto-dismisses in a hidden tab, so the next question starts and times out unseen. Polish: double-Enter skips the reveal; untimed rounds and touch users need to keep the reveal open.
+- M1 loop 5 (last allowed loop) · designer: spec v4.1 (92 criteria): text by insertText/paste/Android keydown dismisses the reveal and lands in the input; the reveal countdown pauses in a hidden or blurred window (question clock unchanged); 300 ms guard and no repeat-key actions; untimed reveals never auto-dismiss; tap pins a reveal; `last-shot` line keeps share % and fact; cleanups (counts, AC75, ≤ 204 px sheet, timeouts in the tally, bunkers off the tag lane, untimed rounds not ranked).
