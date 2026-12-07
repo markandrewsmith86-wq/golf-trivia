@@ -1,6 +1,6 @@
 # Art direction — Long Shot
 
-Owner: game-designer. Applies from M1 loop 2 (DOM + inline SVG), revised in loop 3 (the map is the screen), and carries into M2 (canvas renderer). Testable rules are in `specs/M1.md` §7–§9 and AC 33–37, 43–44, 47–48, 50, 56–61, 64–67. This file is the brief behind them.
+Owner: game-designer. Applies from M1 loop 2 (DOM + inline SVG), revised in loop 3 (the map is the screen) and loop 4 (question timer, reveal timing and placement, one finished screen), and carries into M2 (canvas renderer). Testable rules are in `specs/M1.md` §7–§9 and AC 33–37, 43–44, 47–48, 50, 56–61, 64–67, 74, 80–86. This file is the brief behind them.
 
 ## 1. Sources and the line we don't cross
 
@@ -80,9 +80,9 @@ y 98  ├───────────────────────�
       │ Gorse  │Tee│  ●  ball    │440│      │  tee y 588
 y ~642├──────────────────────────────────┤  play-sheet (surface, rounded top)
       │ Stroke 1: Rare answer. Driver 238 yds…   │  shot-result, 13 px, ≤ 2 lines
-      │ SHOT 2                                  │  kicker, mint caps
+      │ SHOT 2                       10 s left  │  kicker, mint caps; timer warning right
       │ Name a US state whose name begins…      │  prompt = the input's label, 18 px
-      │ [ answer ____________________ ][ Hit ]  │  52 px row
+      │ [ answer ______________ ](20)[ Hit ]    │  52 px row; (20) = countdown ring
 y 844 └──────────────────────────────────┘  clubhouse scenery continues under the sheet
 ```
 
@@ -91,10 +91,13 @@ y 844 └───────────────────────�
 - The status row is **plain text** with middle-dot separators, not chips. It is the quiet line under the hole name, not a control panel.
 - The sheet is the only boxed thing. Input and Hit share one row, and the prompt is the input's label, which saves a line and keeps the question right above the input when the keyboard opens.
 - The legend is gone as a block. Four small night plates sit in the left scenery lane at their band (Gorse rough / Heron Creek / Bunkers / Green, each with its yard range).
+- **The countdown ring (loop 4)** sits between the input and Hit, the way the owner's Krillion reference puts a ring beside the input: a 44 px ring, 4 px arc, the seconds in cream in the middle. Mint while there is time, lamp at 10 s with the words "10 s left" on the kicker row, error-coral at 5 s with "5 s left". It drains smoothly with motion on and ticks once a second with motion off. It never flashes or shakes: the pressure comes from the number and the words, not from alarm effects. An untimed round shows no ring and a quiet "Untimed" on the kicker row.
+- **While a reveal is up** the sheet shows the next "Shot k" kicker and "Next question in a moment. Press Enter to start now." in place of the prompt, with the ring full and still. The question appears, and the ring starts, when the reveal goes.
+- **In flight** a parchment "Playing the shot…" line sits where the faded last-shot text was, so the sheet never shows a blank band.
 - The "Rarer flies further" ladder is no longer on the play screen (it lives in How it works on the start screen). The first kicker says `Shot 1 · Rarer answers fly further` instead.
 
-### 6.3 Result
-The question card in the sheet is replaced by the result: "Hole complete", then **"3 of 3 correct"** (first, so a clean card is celebrated before the number), then the huge serif stroke number with "Birdie (-1)" beside it, "Better than 94% of players", the sample-data note, "Every answer right." when it applies, and a big **Play again**. Over the map, between the green and the sheet, the hole-out reveal says **Birdie!** with "Popular answer, holed in 3." as its subline. So the screen never ends on a "Popular" card under a birdie. The ball is hidden in the cup, the flag glows, and a `Holed` tag sits right of the cup, clear of the left-flying pennant.
+### 6.3 Result (one finished screen, loop 4)
+There is no reveal over the map at hole end: the map shows the lit green, the glowing flag and the `Holed` tag right of the cup, undimmed. The sheet holds the whole moment once: "Hole complete" (with "Untimed round" at the right of that row when the timer was off), then **"3 of 3 correct"** (first, so a clean card is celebrated before the number), then the huge serif stroke number with "Birdie (-1)" beside it, the holing putt in one quiet line ("Last putt: “France”, Popular answer, 20 yds." — no "% of players", since any answer holes out on the green), "Better than 94% of players", the sample-data note, "Every answer right." when it applies, and a big **Play again**. Loop 3 said "Birdie!" over the map and "Birdie (-1)" in the sheet; saying it once is calmer and keeps the green in view.
 
 ## 7. The hole map (inline SVG in M1; same composition in M2's canvas)
 
@@ -123,11 +126,12 @@ Top-down, tee at the bottom, green and flag at the top. 1 SVG unit = 1 CSS px. T
 ## 8. Motion (spec §8 has the timings)
 
 - **Shot:** the ball rises (scale 1→1.8→1) as it travels up the hole, its ink shadow sliding apart and back together, with a 4-dot fading trail. The yardage counter rides beside the ball as a bigger lit tag (16 px bold), ticking up with an ease-out. The eye follows one thing. Meanwhile the last stroke's text and the "Shot k" kicker fade out, so nothing stale competes. A small settle bounce, then the reveal.
-- **Reveal:** our own design, centred over the map between header and sheet, on `--raised` with a 2 px ink outline and a pixel-stepped corner. There are two sizes:
-  - **Hero** (Legendary, Rare, every hole-out): full width over a 70% night scrim, title ≥ 44 px in display serif with a same-colour glow. Legendary adds 6 one-frame lamp sparkles. This is the moment the game is about, so it takes over the map, as Krillion's reveal does.
-  - **Card** (Uncommon, Common, Popular, escapes, misses): 342 px wide, title ≥ 32 px, no scrim.
-  Below the title: the answer in curly quotes, "+238 yds", a framing line, "2.6% of players gave this answer", and an optional fact in parchment italic. It stays until the player starts typing (or Escape or Close), so the fact can be read at leisure.
-- **Framing (copy):** a right answer is never presented as a failure. Popular reads "Safe and correct: 30% of the club." and Common "Solid answer: 45% of the club." Rare and Legendary celebrate. Hole-outs are titled Birdie! / Par! / Holed!.
+- **Reveal:** our own design, over the map between header and sheet, on `--raised` with a 2 px ink outline and a pixel-stepped corner. **Loop 4: it sits in the half of the band away from the ball** (top half when the ball is low, bottom half when it is high), so the ball, its tag and its lie are never covered or dimmed. Hazard plates it would cut through step out of sight while it is up. There are two sizes:
+  - **Hero** (Legendary, Rare): full width, with a 70% night scrim behind it on its own half only, title ≥ 44 px in display serif with a same-colour glow. Legendary adds 6 one-frame lamp sparkles. This is the moment the game is about, so it is big, as Krillion's reveal is.
+  - **Card** (Uncommon, Common, Popular, escapes, misses, time-outs): 342 px wide, title ≥ 32 px, no scrim.
+  Below the title: the answer in curly quotes, "+238 yds", a framing line, "2.6% of players gave this answer", and an optional fact in parchment italic. **Loop 4 (owner):** it fades out by itself after 6 seconds, and goes at once when the player types, clicks or taps elsewhere, presses Escape or Enter, or taps Close. Resting the mouse on it (or tabbing to Close) holds it. The next question waits behind it, so it never costs clock time.
+- **Time's up (loop 4):** a card titled "Time's up" in error-coral, with the hazard line ("Heron Creek: +1 penalty stroke"), after the same miss effect a wrong answer gets. No answer is quoted, because none was hit.
+- **Framing (copy):** a right answer is never presented as a failure. Popular reads "Safe and correct: 30% of the club." and Common "Solid answer: 45% of the club." Rare and Legendary celebrate. A hole-out is celebrated by the finished screen itself (§6.3).
 - **Misses:** no counter at all (a "+0" is a sad number and tells nothing). The hazard effect plays, then a "Not accepted" card with the hazard line:
   - rough: thud, a small hop, 3 grass-tuft pixels;
   - water: a hop into the creek, two expanding ripple rings in cream at 60% opacity, then the ball reappears at the drop point;
@@ -136,4 +140,4 @@ Top-down, tee at the bottom, green and flag at the top. 1 SVG unit = 1 CSS px. T
 - **Reduced motion / Motion Off:** no movement at all. The end state appears at once. Switching Motion off mid-flight jumps to the landed state with the final yardage.
 
 ## 9. Not in M1
-Canvas renderer, camera follow and zoom (M2); a day theme; course-specific art for other courses (M4); the share card (M5).
+Canvas renderer, camera follow and zoom (M2); short-viewport layouts below about 628 px tall (M2; the critic's loop-3 fix 1); a day theme; course-specific art for other courses (M4); the share card (M5).
