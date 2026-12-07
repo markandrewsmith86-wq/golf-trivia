@@ -1,5 +1,5 @@
 /**
- * Playtester support for M1 v3 (specs/M1.md, loop 3). Written from the spec only: the tier
+ * Playtester support for M1 v4 (specs/M1.md, loop 4). Written from the spec only: the tier
  * function, clubs, bands, status texts, messages, reveal copy and result fields below are an
  * independent reference model of §1–§7, not an import of src/game. Answers are chosen from the
  * question fixture by tier (§10: first answer in file order with the required tier).
@@ -11,8 +11,8 @@ import { expect, type Page, type Locator } from '@playwright/test';
 export type TierId = 'legendary' | 'rare' | 'uncommon' | 'common' | 'popular';
 export type Lie = 'tee' | 'fairway' | 'rough' | 'bunker' | 'green';
 export type Club = 'driver' | 'iron' | 'wedge' | 'putter';
-/** One scripted input: an answer tier, the wrong sentinel, or a (correct) bunker escape answer. */
-export type Step = TierId | 'wrong' | 'escape';
+/** One scripted input: an answer tier, the wrong sentinel, a (correct) bunker escape answer, or a timeout (needs page.clock). */
+export type Step = TierId | 'wrong' | 'escape' | 'timeout';
 
 export interface Answer { text: string; aliases: string[]; count?: number; fact?: string }
 export interface Question { id: string; prompt: string; status: string; players?: number; answers: Answer[] }
@@ -96,22 +96,26 @@ export function questionById(id: string): Question {
   return q;
 }
 
+export const QUESTION_LIMIT_MS = 20_000;
+export const REVEAL_MS = 6_000;
+export const QUESTION_READY = 'Next question in a moment. Press Enter to start now.';
+
 /** §7.5 reveal model. Absent fields must be absent from the DOM. */
 export interface Reveal {
   title: string;
-  answer: string;
+  answer?: string;
   yards?: string;
   share?: string;
   note?: string;
   hazard?: string;
   fact?: string;
   size: 'hero' | 'card';
-  holeOut: boolean;
   tier: string;
   correct: boolean;
+  timeout: boolean;
 }
 
-/** Reference model of the hole (§1–§3, §7). */
+/** Reference model of the hole (§1–§3, §3.6, §7). */
 export class Model {
   remaining = 440;
   lie: Lie = 'tee';
@@ -124,13 +128,17 @@ export class Model {
   pickedUp = false;
   answered = 0;
   correct = 0;
+  timeouts = 0;
   message = '';
   tier = '';
   lastCorrect = false;
+  lastTimeout = false;
   distance = 0;
   nominal = 0;
   reveal: Reveal | null = null;
+  lastPutt: string | null = null;
   served: string[] = [];
+  constructor(public timed = true) {}
 
   get over() { return this.holed || this.pickedUp; }
   get club(): Club | 'none' {
@@ -165,21 +173,28 @@ export class Model {
   get questionKind(): 'main' | 'bunker' { return this.lie === 'bunker' ? 'bunker' : 'main'; }
   private afterMove() { this.lie = this.remaining <= 30 ? 'green' : 'fairway'; }
 
-  /** Apply one non-empty answer. `typed` is the raw input; `ans` the matched fixture answer (null if wrong). */
+  /** Apply one non-empty answer or a timeout. `typed` is the raw input; `ans` the matched fixture answer (null if wrong). */
   apply(step: Step, typed: string, ans: Answer | null, players = 1000) {
     this.served.push(this.questionId!);
     const k = this.strokes + 1;
+    const timeout = step === 'timeout';
+    const wrong = step === 'wrong' || timeout;
     this.strokes++;
     this.answered++;
+    this.lastTimeout = timeout;
+    if (timeout) this.timeouts++;
     const quoted = (s: string) => `“${s}”`;
-    const miss = (hazard: string, tier: string): Reveal => ({
-      title: 'Not accepted', answer: quoted(typed.trim()), hazard, size: 'card', holeOut: false, tier, correct: false,
-    });
+    const miss = (hazard: string, tier: string): Reveal => (timeout
+      ? { title: "Time's up", hazard, size: 'card', tier, correct: false, timeout: true }
+      : { title: 'Not accepted', answer: quoted(typed.trim()), hazard, size: 'card', tier, correct: false, timeout: false });
+    const NA = timeout ? "Time's up. " : 'Not accepted. ';
+    const TU = timeout ? "Time's up. " : '';
     let msg: string;
+    this.reveal = null;
     if (this.lie === 'bunker') {
       this.bunkerIdx++;
       this.tier = 'escape';
-      if (step !== 'wrong') {
+      if (!wrong) {
         this.correct++;
         this.lastCorrect = true;
         const before = this.remaining;
@@ -191,14 +206,14 @@ export class Model {
         msg = `Out of the bunker. ${this.remaining} yds to pin, ${LIE_NAME[this.lie]}.`;
         this.reveal = {
           title: 'Escaped', answer: quoted(ans!.text), yards: `+${this.distance} yds`, note: 'Back in play.',
-          size: 'card', holeOut: false, tier: 'escape', correct: true,
+          size: 'card', tier: 'escape', correct: true, timeout: false,
         };
       } else if (this.attempt === 1) {
         this.lastCorrect = false;
         this.attempt = 2;
         this.distance = 0;
         this.nominal = 0;
-        msg = 'Still in the bunker. One more escape attempt.';
+        msg = `${TU}Still in the bunker. One more escape attempt.`;
         this.reveal = miss('Still in the bunker', 'escape');
       } else {
         this.lastCorrect = false;
@@ -206,12 +221,12 @@ export class Model {
         this.lie = 'fairway';
         this.distance = 0;
         this.nominal = 0;
-        msg = `Ball dropped out of the bunker. ${this.remaining} yds to pin, Fairway.`;
+        msg = `${TU}Ball dropped out of the bunker. ${this.remaining} yds to pin, Fairway.`;
         this.reveal = miss('Dropped out of the bunker', 'escape');
       }
     } else {
       this.mainIdx++;
-      if (step === 'wrong') {
+      if (wrong) {
         this.lastCorrect = false;
         this.tier = 'miss';
         this.distance = 0;
@@ -220,21 +235,21 @@ export class Model {
         const band = bandAt(r);
         if (band === 'rough') {
           this.lie = 'rough';
-          msg = `Not accepted. In the rough: next shot at 70%. ${r} yds to pin.`;
+          msg = `${NA}In the rough: next shot at 70%. ${r} yds to pin.`;
           this.reveal = miss('Gorse rough: next shot at 70%', 'miss');
         } else if (band === 'water') {
           this.strokes++;
           this.penalties++;
           this.lie = 'fairway';
-          msg = `Not accepted. In the water: 1 penalty stroke, ball dropped. ${r} yds to pin.`;
+          msg = `${NA}In the water: 1 penalty stroke, ball dropped. ${r} yds to pin.`;
           this.reveal = miss('Heron Creek: +1 penalty stroke', 'miss');
         } else if (band === 'bunker') {
           this.lie = 'bunker';
           this.attempt = 1;
-          msg = `Not accepted. In the bunker: answer the escape question. ${r} yds to pin.`;
+          msg = `${NA}In the bunker: answer the escape question. ${r} yds to pin.`;
           this.reveal = miss('Bunker: escape question next', 'miss');
         } else {
-          msg = `Not accepted. Missed putt. ${r} yds to pin.`;
+          msg = `${NA}Missed putt. ${r} yds to pin.`;
           this.reveal = miss('Missed putt', 'miss');
         }
       } else {
@@ -250,12 +265,8 @@ export class Model {
           this.nominal = this.remaining;
           this.remaining = 0;
           msg = `${TIER_NAME[tier]} answer. Holed out in ${this.strokes}.`;
-          const title = this.strokes === 3 ? 'Birdie!' : this.strokes === 4 ? 'Par!' : 'Holed!';
-          this.reveal = {
-            title, answer: quoted(ans!.text), yards: `Putt ${this.distance} yds`, share,
-            note: `${TIER_NAME[tier]} answer, holed in ${this.strokes}.`, fact: ans!.fact,
-            size: 'hero', holeOut: true, tier, correct: true,
-          };
+          // §7.6 v4: no reveal at hole end; the last putt lives in result-last.
+          this.lastPutt = `Last putt: ${quoted(ans!.text)}, ${TIER_NAME[tier]} answer, ${this.distance} yds.`;
         } else {
           const lf = this.lie === 'rough' ? 70 : 100;
           const nominal = Math.floor((CLUB_MAX[club] * TIER_PCT[tier] * lf + 5000) / 10000);
@@ -268,7 +279,7 @@ export class Model {
           msg = `${TIER_NAME[tier]} answer. ${CLUB_NAME[club]} ${this.distance} yds${capped}. ${this.remaining} yds to pin, ${LIE_NAME[this.lie]}.`;
           this.reveal = {
             title: TIER_NAME[tier], answer: quoted(ans!.text), yards: `+${this.distance} yds`, share, note: FRAMING[tier],
-            fact: ans!.fact, size: tier === 'legendary' || tier === 'rare' ? 'hero' : 'card', holeOut: false, tier, correct: true,
+            fact: ans!.fact, size: tier === 'legendary' || tier === 'rare' ? 'hero' : 'card', tier, correct: true, timeout: false,
           };
         }
       }
@@ -279,6 +290,7 @@ export class Model {
       this.pickedUp = true;
       this.message += ' Picked up after 9 strokes.';
     }
+    if (this.over) this.reveal = null;
   }
 
   get result() {
@@ -308,15 +320,22 @@ export const cx = (b: Box) => b.x + b.width / 2;
 /** Strict intersection (touching edges do not count). */
 export const intersects = (a: Box, b: Box) =>
   a.x < right(b) && b.x < right(a) && a.y < bottom(b) && b.y < bottom(a);
+/** Gap between two boxes (0 if they touch or overlap). */
+export const gapBetween = (a: Box, b: Box) => {
+  const dx = Math.max(0, b.x - right(a), a.x - right(b));
+  const dy = Math.max(0, b.y - bottom(a), a.y - bottom(b));
+  return Math.hypot(dx, dy);
+};
 
 export async function box(l: Locator, label = 'element'): Promise<Box> {
   const b = await l.boundingBox();
   expect(b, `${label} has a box`).toBeTruthy();
   return b!;
 }
-export async function boxes(page: Page, id: string): Promise<{ b: Box; label: string }[]> {
+export async function boxes(page: Page, id: string, onlyVisible = false): Promise<{ b: Box; label: string }[]> {
   const out: { b: Box; label: string }[] = [];
   for (const [i, l] of (await tid(page, id).all()).entries()) {
+    if (onlyVisible && (await l.evaluate((el) => getComputedStyle(el).visibility === 'hidden'))) continue;
     const b = await l.boundingBox();
     if (b) out.push({ b, label: `${id}[${i}]${(await l.getAttribute('data-yards')) ?? (await l.getAttribute('data-band')) ?? ''}` });
   }
@@ -330,6 +349,7 @@ export async function chooseAnswer(page: Page, step: Step): Promise<{ text: stri
   const kind = await prompt.getAttribute('data-question-kind');
   const q = questionById(id);
   if (step === 'wrong') return { text: WRONG, ans: null, q };
+  if (step === 'timeout') return { text: '', ans: null, q };
   if (kind === 'bunker' || step === 'escape') {
     if (kind !== 'bunker') throw new Error(`escape step on a main question ${id}`);
     return { text: q.answers[0].text, ans: q.answers[0], q };
@@ -345,14 +365,13 @@ export async function expectReveal(page: Page, rv: Reveal) {
   await expect(card).toBeVisible();
   await expect(card).toHaveAttribute('data-tier', rv.tier);
   await expect(card).toHaveAttribute('data-correct', String(rv.correct));
+  await expect(card).toHaveAttribute('data-timeout', String(rv.timeout));
   await expect(card).toHaveAttribute('data-size', rv.size);
-  if (rv.holeOut) await expect(card).toHaveAttribute('data-hole-out', 'true');
-  else expect(await card.getAttribute('data-hole-out')).toBeNull();
+  await expect(card).toHaveAttribute('data-anchor', /^(top|bottom)$/);
   await expect(tid(page, 'reveal-title')).toHaveText(rv.title);
-  await expect(tid(page, 'reveal-answer')).toHaveText(rv.answer);
   await expect(tid(page, 'reveal-dismiss')).toHaveText('Close');
   for (const [key, id] of [
-    ['yards', 'reveal-yards'], ['share', 'reveal-share'], ['note', 'reveal-note'], ['hazard', 'reveal-hazard'], ['fact', 'reveal-fact'],
+    ['answer', 'reveal-answer'], ['yards', 'reveal-yards'], ['share', 'reveal-share'], ['note', 'reveal-note'], ['hazard', 'reveal-hazard'], ['fact', 'reveal-fact'],
   ] as const) {
     const v = rv[key];
     if (v) await expect(tid(page, id), id).toHaveText(v);
@@ -367,7 +386,25 @@ export async function visibleStatus(page: Page): Promise<string[]> {
   );
 }
 
-/** Assert every §7 hook matches the model. */
+/** The question of the model is shown with its clock running (after Tee off, Play again, or a dismissal). */
+export async function expectPrompt(page: Page, m: Model) {
+  await expect(tid(page, 'reveal-card')).toHaveCount(0);
+  await expect(tid(page, 'question-ready')).toHaveCount(0);
+  const p = tid(page, 'question-prompt');
+  await expect(p).toHaveAttribute('data-question-id', m.questionId!);
+  await expect(p).toHaveAttribute('data-question-kind', m.questionKind);
+  await expect(p).toHaveText(questionById(m.questionId!).prompt);
+  await expect(tid(page, 'question-kicker')).toHaveText(m.kicker);
+  await expect(tid(page, 'answer-input')).toBeFocused();
+  if (m.timed) {
+    await expect(tid(page, 'question-timer')).toHaveAttribute('data-timer-state', /^(running|warning)$/);
+    await expect(tid(page, 'timer-warning')).toHaveCount(0);
+  } else {
+    await expect(tid(page, 'question-timer')).toHaveCount(0);
+  }
+}
+
+/** Assert every §7 hook matches the model. In a non-final landed state the reveal is up and the prompt hidden. */
 export async function expectState(page: Page, m: Model) {
   const hp = tid(page, 'hole-progress');
   await expect(hp).toHaveAttribute('data-state', m.strokes === 0 ? /^(idle|landed)$/ : 'landed');
@@ -380,6 +417,7 @@ export async function expectState(page: Page, m: Model) {
     'aria-valuetext',
     m.holed ? 'Holed' : m.pickedUp ? `Picked up, ${m.remaining} yds to pin` : `${m.remaining} yds to pin`,
   );
+  await expect(tid(page, 'play-screen')).toHaveAttribute('data-timed', String(m.timed));
   // Status row (§7.3).
   const yards = m.holed ? 0 : m.remaining;
   await expect(tid(page, 'stroke-count')).toHaveAttribute('data-strokes', String(m.strokes));
@@ -404,14 +442,26 @@ export async function expectState(page: Page, m: Model) {
   if (!m.over) {
     await expect(tid(page, 'question-card')).toHaveCount(1);
     await expect(tid(page, 'question-kicker')).toHaveText(m.kicker);
-    await expect(tid(page, 'question-prompt')).toHaveAttribute('data-question-id', m.questionId!);
-    await expect(tid(page, 'question-prompt')).toHaveAttribute('data-question-kind', m.questionKind);
-    await expect(tid(page, 'question-prompt')).toHaveText(questionById(m.questionId!).prompt);
     await expect(tid(page, 'answer-input')).toHaveValue('');
     await expect(tid(page, 'answer-submit')).toHaveText('Hit');
+    await expect(tid(page, 'answer-input')).toBeFocused();
+    if (m.strokes === 0) {
+      await expectPrompt(page, m);
+      if (m.timed) {
+        await expect(tid(page, 'question-timer')).toHaveAttribute('data-time-left', '20');
+      }
+    } else {
+      // §7.2 / §7.5 v4: while the reveal is up the next prompt is not rendered and its clock has not started.
+      await expect(tid(page, 'question-prompt'), 'prompt hidden while the reveal is up').toHaveCount(0);
+      await expect(tid(page, 'question-ready')).toHaveText(QUESTION_READY);
+      if (m.timed) {
+        await expect(tid(page, 'question-timer')).toHaveAttribute('data-timer-state', 'paused');
+        await expect(tid(page, 'question-timer')).toHaveAttribute('data-time-left', '20');
+      }
+    }
   } else {
     // §7.6 / AC47: removed, not disabled.
-    for (const id of ['question-card', 'question-prompt', 'answer-input', 'answer-submit', 'answer-error']) {
+    for (const id of ['question-card', 'question-prompt', 'question-ready', 'answer-input', 'answer-submit', 'answer-error', 'question-timer', 'timer-warning']) {
       await expect(tid(page, id), `${id} removed at hole end`).toHaveCount(0);
     }
   }
@@ -421,6 +471,8 @@ export async function expectState(page: Page, m: Model) {
   } else {
     await expect(tid(page, 'bunker-attempt')).toHaveCount(0);
   }
+  if (m.timed) await expect(tid(page, 'untimed-tag')).toHaveCount(0);
+  else if (!m.over) await expect(tid(page, 'untimed-tag')).toHaveText('Untimed');
   const res = tid(page, 'shot-result');
   await expect(res).toHaveAttribute('role', 'status');
   await expect(res).toHaveAttribute('aria-live', 'polite');
@@ -433,9 +485,11 @@ export async function expectState(page: Page, m: Model) {
     await expect(res).toHaveText(m.message);
     await expect(res).toHaveAttribute('data-tier', m.tier);
     await expect(res).toHaveAttribute('data-correct', String(m.lastCorrect));
+    await expect(res).toHaveAttribute('data-timeout', String(m.lastTimeout));
     await expect(res).toHaveAttribute('data-distance', String(m.distance));
     await expect(res).toHaveAttribute('data-nominal', String(m.nominal));
-    await expectReveal(page, m.reveal!);
+    if (m.reveal) await expectReveal(page, m.reveal);
+    else await expect(tid(page, 'reveal-card'), 'no reveal at hole end').toHaveCount(0);
   }
   if (m.over) {
     const r = m.result;
@@ -445,7 +499,11 @@ export async function expectState(page: Page, m: Model) {
     await expect(hr).toHaveAttribute('data-vs-par', String(r.vs));
     await expect(hr).toHaveAttribute('data-label', r.label);
     await expect(hr).toHaveAttribute('data-picked-up', String(m.pickedUp));
+    await expect(hr).toHaveAttribute('data-timeouts', String(m.timeouts));
+    await expect(hr).toHaveAttribute('data-timed', String(m.timed));
     await expect(tid(page, 'result-kicker')).toHaveText('Hole complete');
+    if (m.timed) await expect(tid(page, 'result-timed-note')).toHaveCount(0);
+    else await expect(tid(page, 'result-timed-note')).toHaveText('Untimed round');
     await expect(tid(page, 'result-score')).toHaveText(String(m.strokes));
     await expect(tid(page, 'result-label')).toHaveText(`${r.label} (${r.vsText})`);
     await expect(tid(page, 'result-percentile')).toHaveText(`Better than ${percentileOf(m.strokes)}% of players`);
@@ -456,23 +514,62 @@ export async function expectState(page: Page, m: Model) {
     await expect(tally).toHaveAttribute('data-answered', String(m.answered));
     if (r.note) await expect(tid(page, 'result-note')).toHaveText(r.note);
     else await expect(tid(page, 'result-note')).toHaveCount(0);
+    if (m.holed) await expect(tid(page, 'result-last')).toHaveText(m.lastPutt!);
+    else await expect(tid(page, 'result-last')).toHaveCount(0);
     await expect(tid(page, 'play-again')).toBeVisible();
     await expect(tid(page, 'play-again')).toHaveText('Play again');
     await expect(tid(page, 'play-again')).toBeFocused();
   } else {
     await expect(tid(page, 'hole-result')).toHaveCount(0);
     await expect(tid(page, 'play-again')).toHaveCount(0);
-    await expect(tid(page, 'answer-input')).toBeFocused();
   }
+}
+
+/**
+ * AC60/AC82 placement checks for a reveal that is up: panel inside the band, ≥ 8 px from the ball and its tag,
+ * anchored away from the ball, ≤ 208 px (≤ 232 with a fact), no visible hazard plate cut through,
+ * and elementFromPoint at the ball and tag centres hits them (nothing over them).
+ */
+export async function checkRevealPlacement(page: Page, label: string) {
+  const card = tid(page, 'reveal-card');
+  const panel = await box(card, 'reveal-card');
+  const header = await box(tid(page, 'play-header'));
+  const sheet = await box(tid(page, 'play-sheet'));
+  const ball = await box(tid(page, 'ball-marker'), 'ball-marker');
+  const tag = await box(tid(page, 'ball-tag'), 'ball-tag');
+  const hasFact = (await tid(page, 'reveal-fact').count()) > 0;
+  expect(panel.y, `${label}: panel top ${panel.y} ≥ header bottom ${bottom(header)}`).toBeGreaterThanOrEqual(bottom(header) - 0.5);
+  expect(bottom(panel), `${label}: panel bottom ${bottom(panel)} ≤ sheet top ${sheet.y}`).toBeLessThanOrEqual(sheet.y + 0.5);
+  expect(panel.height, `${label}: panel height`).toBeLessThanOrEqual(hasFact ? 232 : 208);
+  expect(gapBetween(panel, ball), `${label}: panel ${JSON.stringify(panel)} vs ball ${JSON.stringify(ball)}`).toBeGreaterThanOrEqual(8);
+  expect(gapBetween(panel, tag), `${label}: panel ${JSON.stringify(panel)} vs ball-tag ${JSON.stringify(tag)}`).toBeGreaterThanOrEqual(8);
+  const mid = (bottom(header) + sheet.y) / 2;
+  await expect(card, `${label}: anchor (ball y ${cy(ball)}, band mid ${mid})`).toHaveAttribute('data-anchor', cy(ball) > mid ? 'top' : 'bottom');
+  for (const p of await boxes(page, 'hazard-label', true)) {
+    expect(intersects(p.b, panel), `${label}: visible ${p.label} cut by the reveal`).toBe(false);
+  }
+  const hits = await page.evaluate(() => {
+    const out: Record<string, boolean> = {};
+    for (const id of ['ball-tag', 'ball-marker']) {
+      const el = document.querySelector(`[data-testid="${id}"]`)!;
+      const r = el.getBoundingClientRect();
+      const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      out[id] = !!at && (at === el || el.contains(at));
+    }
+    return out;
+  });
+  expect(hits['ball-tag'], `${label}: elementFromPoint at ball-tag centre`).toBe(true);
+  expect(hits['ball-marker'], `${label}: elementFromPoint at ball-marker centre`).toBe(true);
 }
 
 /**
  * Checks run in every landed state the routes visit:
  *  AC43 — no "+0 yds" in the page text;
  *  AC57 — header bottom ≤ 124, sheet bottom = viewport bottom ±1, sheet height ≤ 232 (≤ 320 at hole end, §7.2);
- *  AC60 — ball-tag clear of every sign, lamp, flag and plate, and between header bottom and sheet top.
+ *  AC60 — ball-tag clear of every sign, lamp, flag and plate, and between header bottom and sheet top;
+ *  AC60/AC82 — the reveal (if up) is placed away from the ball.
  */
-export async function checkLanded(page: Page, label: string, over: boolean) {
+export async function checkLanded(page: Page, label: string, m: Model) {
   const text = await page.evaluate(() => document.body.innerText);
   expect(text, `${label}: "+0 yds" in page text`).not.toContain('+0 yds');
   const vp = page.viewportSize()!;
@@ -480,7 +577,7 @@ export async function checkLanded(page: Page, label: string, over: boolean) {
   const sheet = await box(tid(page, 'play-sheet'), 'play-sheet');
   expect(bottom(header), `${label}: play-header bottom`).toBeLessThanOrEqual(124);
   expect(Math.abs(bottom(sheet) - vp.height), `${label}: play-sheet bottom`).toBeLessThanOrEqual(1);
-  expect(sheet.height, `${label}: play-sheet height`).toBeLessThanOrEqual(over ? 320 : 232);
+  expect(sheet.height, `${label}: play-sheet height`).toBeLessThanOrEqual(m.over ? 320 : 232);
   const tag = await tid(page, 'ball-tag').boundingBox();
   expect(tag, `${label}: ball-tag rendered`).toBeTruthy();
   const obstacles = [
@@ -494,51 +591,127 @@ export async function checkLanded(page: Page, label: string, over: boolean) {
     expect(intersects(tag!, o.b), `${label}: ball-tag ${JSON.stringify(tag)} overlaps ${o.label} ${JSON.stringify(o.b)}`).toBe(false);
   }
   expect(tag!.y, `${label}: ball-tag top vs header bottom`).toBeGreaterThanOrEqual(bottom(header));
-  expect(bottom(tag!), `${label}: ball-tag bottom vs sheet top`).toBeLessThanOrEqual(sheet.y);
+  if (m.pickedUp) expect(intersects(tag!, sheet), `${label}: ball-tag vs sheet (pickup)`).toBe(false);
+  else expect(bottom(tag!), `${label}: ball-tag bottom vs sheet top`).toBeLessThanOrEqual(sheet.y);
+  if ((await tid(page, 'reveal-card').count()) > 0) await checkRevealPlacement(page, label);
 }
 
-export async function teeOff(page: Page) {
+export interface TeeOffOpts { timer?: boolean; clock?: boolean; goto?: boolean }
+
+/** Load, optionally turn the timer off, and press Enter on Tee off. With `clock`, page.clock is installed first (§12). */
+const CLOCKED = new WeakSet<Page>();
+export const isClocked = (page: Page) => CLOCKED.has(page);
+export async function teeOff(page: Page, opts: TeeOffOpts = {}) {
+  if (opts.clock && !CLOCKED.has(page)) {
+    await page.clock.install();
+    CLOCKED.add(page);
+  }
   await page.goto('/');
   await expect(tid(page, 'start-screen')).toBeVisible();
+  if (CLOCKED.has(page)) {
+    // After install the fake clock still flows with real time; pause it so only runFor moves time (§12).
+    const t = await page.evaluate(() => Date.now());
+    await page.clock.pauseAt(t + 1000);
+  }
+  if (opts.timer === false) {
+    await tid(page, 'timer-toggle').click();
+    await expect(tid(page, 'timer-toggle')).toHaveText('Timer: Off');
+    await tid(page, 'tee-off').focus();
+  }
   await expect(tid(page, 'tee-off')).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(tid(page, 'play-screen')).toBeVisible();
   await expect(tid(page, 'answer-input')).toBeFocused();
 }
 
-export async function expectStartOfPlay(page: Page) {
-  await expectState(page, new Model());
+export async function expectStartOfPlay(page: Page, m = new Model()) {
+  await expectState(page, m);
   await expect(tid(page, 'hole-name')).toHaveText('Gorsemoor Links — Hole 1, The Creek');
   await expect(tid(page, 'hole-par')).toHaveText('Par 4');
   await expect(tid(page, 'hole-par')).toHaveAttribute('data-par', '4');
   await expect(tid(page, 'hole-yardage')).toHaveText('440 yds');
   await expect(tid(page, 'question-prompt')).toHaveAttribute('data-question-id', 'm1-roi-counties');
+  if (m.timed) {
+    await expect(tid(page, 'question-timer')).toHaveAttribute('data-timer-state', 'running');
+    await expect(tid(page, 'question-timer')).toHaveAttribute('data-time-left', '20');
+  }
 }
 
+/** §10 v4: Enter on a landing with the reveal up only dismisses it; the prompt and its clock appear. */
+export async function dismiss(page: Page, m: Model) {
+  const strokes = await tid(page, 'stroke-count').getAttribute('data-strokes');
+  if ((await tid(page, 'reveal-card').count()) > 0) await page.keyboard.press('Enter');
+  await expectPrompt(page, m);
+  await expect(tid(page, 'stroke-count')).toHaveAttribute('data-strokes', strokes!);
+  await expect(tid(page, 'answer-error')).toHaveCount(0);
+}
+
+export interface StrokeOpts { how?: 'enter' | 'click'; typed?: string; keep?: boolean }
+
 /**
- * Play one stroke: type the chosen answer and submit (Enter by default, or click Hit),
- * update the model and assert every hook plus the landed-state layout checks. Returns the typed text.
+ * Play one stroke: dismiss any reveal (Enter), type the chosen answer and submit (Enter by default, or click Hit),
+ * or let the clock run out (`timeout`, needs page.clock). Update the model and assert every hook plus the landed
+ * checks with the reveal up; then (unless `keep`) press Enter to dismiss and assert the prompt and running clock.
  */
-export async function stroke(page: Page, m: Model, step: Step, how: 'enter' | 'click' = 'enter', typedOverride?: string): Promise<string> {
+export async function stroke(page: Page, m: Model, step: Step, opts: StrokeOpts = {}): Promise<string> {
+  if (!m.over && m.strokes > 0 && (await tid(page, 'reveal-card').count()) > 0) await dismiss(page, m);
   const { text, ans, q } = await chooseAnswer(page, step);
-  const typed = typedOverride ?? text;
-  if (how === 'click') {
-    await tid(page, 'answer-input').fill(typed);
+  const typed = opts.typed ?? text;
+  const motionOn = (await tid(page, 'motion-toggle').getAttribute('aria-pressed')) === 'true';
+  if (step === 'timeout') {
+    await page.clock.runFor(QUESTION_LIMIT_MS);
+  } else if (opts.how === 'click') {
+    await page.keyboard.type(typed);
     await tid(page, 'answer-submit').click();
   } else {
     await page.keyboard.type(typed);
     await page.keyboard.press('Enter');
   }
+  // With page.clock installed and motion on, the flight (1300 ms) or miss effect (1000 ms) runs on the fake clock.
+  if (CLOCKED.has(page) && motionOn) await page.clock.runFor(1400);
   m.apply(step, typed, ans, q.players ?? 1000);
   await expectState(page, m);
-  await checkLanded(page, `after stroke ${m.answered} (${step})`, m.over);
+  await checkLanded(page, `after stroke ${m.answered} (${step})`, m);
+  if (!opts.keep && !m.over) await dismiss(page, m);
   return typed;
 }
 
-export async function play(page: Page, m: Model, steps: Step[]) {
-  for (const s of steps) await stroke(page, m, s);
+export async function play(page: Page, m: Model, steps: Step[], opts: StrokeOpts = {}) {
+  for (const s of steps) await stroke(page, m, s, opts);
 }
 
 export async function shot(page: Page, name: string) {
   await page.screenshot({ path: resolve(SHOTS_DIR, `${name}.png`) });
 }
+
+/** Wait for the next animation frame in the page (real time). */
+export const nextFrame = (page: Page) => page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => r())));
+
+/**
+ * Invariant monitor (owner rule): a prompt for an unanswered question is never visible unless its clock is running.
+ * Samples on every DOM mutation and every animation frame. A violation is recorded when `question-prompt` is in the
+ * DOM, `question-timer` exists, and its state is not running/warning — except during a flight/miss effect, when the
+ * prompt on screen is the question just answered (the record notes that case separately as `inFlight`).
+ */
+export async function watchPromptClock(page: Page) {
+  await page.evaluate(() => {
+    const w = window as unknown as { __pc: { bad: string[]; inFlight: number; samples: number } };
+    w.__pc = { bad: [], inFlight: 0, samples: 0 };
+    const check = (src: string) => {
+      w.__pc.samples++;
+      const p = document.querySelector('[data-testid="question-prompt"]') as HTMLElement | null;
+      const t = document.querySelector('[data-testid="question-timer"]') as HTMLElement | null;
+      const hp = document.querySelector('[data-testid="hole-progress"]') as HTMLElement | null;
+      if (!p || !t) return;
+      const st = t.dataset.timerState;
+      if (st === 'running' || st === 'warning') return;
+      if (hp?.dataset.state === 'flying') { w.__pc.inFlight++; return; }
+      w.__pc.bad.push(`${src}: prompt ${p.dataset.questionId} shown with timer ${st}:${t.dataset.timeLeft} (map ${hp?.dataset.state})`);
+    };
+    new MutationObserver(() => check('mutation')).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+    const loop = () => { check('frame'); requestAnimationFrame(loop); };
+    requestAnimationFrame(loop);
+  });
+}
+export const promptClockReport = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __pc: { bad: string[]; inFlight: number; samples: number } }).__pc);

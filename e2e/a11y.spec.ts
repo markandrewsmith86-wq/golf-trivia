@@ -1,9 +1,9 @@
 /**
- * M1 v3 start screen, status row, a11y and layout: AC37, 50, 55, 56, 57, 58, 61 (+ screenshots for AC67).
+ * M1 v4 start screen, status row, a11y and layout: AC37, 50, 55, 56, 57, 58, 61, 84 (+ screenshots for AC67).
  */
 import { test, expect, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
-import { DISPLAY_STACK, Model, answerOfTier, bottom, box, cy, play, questionById, right, shot, stroke, teeOff, tid, visibleStatus } from './support';
+import { DISPLAY_STACK, Model, answerOfTier, bottom, box, cy, dismiss, play, questionById, right, shot, stroke, teeOff, tid, visibleStatus } from './support';
 
 async function axe(page: Page, label: string) {
   const r = await new AxeBuilder({ page }).analyze();
@@ -51,15 +51,34 @@ test('AC37: start screen wordmark, tagline, pitch, today, Tee off focus and size
   expect((await box(tee)).height).toBeGreaterThanOrEqual(56);
   const how = tid(page, 'how-it-works');
   expect(await how.evaluate((el) => el.tagName)).toBe('DETAILS');
+  // v4 timer setting.
+  const tog = tid(page, 'timer-toggle');
+  await expect(tog).toHaveText('Timer: On');
+  await expect(tog).toHaveAttribute('aria-pressed', 'true');
+  await expect(tid(page, 'timer-note')).toHaveText('20 seconds a question. Run out of time and it counts as a miss.');
+  const describedBy = await tog.getAttribute('aria-describedby');
+  expect(describedBy, 'timer-toggle aria-describedby').toBeTruthy();
+  expect(await page.evaluate((id) => document.getElementById(id!)?.dataset.testid, describedBy)).toBe('timer-note');
+  // Start-screen order: timer-toggle, tee-off, How it works (Shift+Tab from Tee off reaches the toggle).
+  await page.keyboard.press('Shift+Tab');
+  await expect(tog).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(tee).toBeFocused();
+  await page.keyboard.press('Tab');
+  expect(await page.evaluate(() => document.activeElement?.closest('[data-testid="how-it-works"]') !== null)).toBe(true);
+  await tee.focus();
   await shot(page, 'start');
   await how.locator('summary').click();
   await expect(how).toContainText('Your caddie hands you the shortest club that gets even a Popular answer onto the green. If no club can, you get the Driver.');
+  await expect(how).toContainText('Each question has 20 seconds; running out counts as a wrong answer.');
   await shot(page, 'start-how-it-works');
   await how.locator('summary').click();
   await tee.focus();
   await page.keyboard.press('Enter');
   await expect(tid(page, 'play-screen')).toBeVisible();
   await expect(tid(page, 'answer-input')).toBeFocused();
+  await expect(tid(page, 'play-screen')).toHaveAttribute('data-timed', 'true');
+  await expect(tid(page, 'question-timer')).toHaveAttribute('data-timer-state', 'running');
   const small = await tid(page, 'wordmark').evaluate((el) => ({ tag: el.tagName, size: parseFloat(getComputedStyle(el).fontSize) }));
   expect(small.tag).toBe('H1');
   expect(small.size).toBeGreaterThanOrEqual(22);
@@ -126,70 +145,107 @@ test('AC55: touch targets ≥ 44×44 (incl. reveal Close)', async ({ page }) => 
   };
   await page.goto('/');
   await sz('tee-off', 56);
+  await sz('timer-toggle');
   await page.keyboard.press('Enter');
-  for (const id of ['answer-input', 'answer-submit', 'motion-toggle']) await sz(id);
+  for (const id of ['answer-input', 'answer-submit', 'motion-toggle', 'question-timer']) await sz(id);
   const m = new Model();
-  await stroke(page, m, 'rare');
+  await stroke(page, m, 'rare', { keep: true });
   await sz('reveal-dismiss'); // hero
   await stroke(page, m, 'uncommon');
   await stroke(page, m, 'popular');
-  await sz('reveal-dismiss'); // hole-out
   await sz('play-again', 56);
   await teeOff(page);
-  await stroke(page, new Model(), 'popular');
+  await stroke(page, new Model(), 'popular', { keep: true });
   await sz('reveal-dismiss'); // card
 });
 
-test('AC56: axe — zero violations on start, play start, hero, card, bunker+reveal, finished with hole-out reveal, pickup', async ({ page }) => {
-  test.setTimeout(120_000);
+test('AC56: axe — zero violations on start (On/Off), play start, hero + question-ready, card, bunker + reveal, 10 s and 5 s warnings, Time\'s up, finished, pickup, untimed', async ({ page }) => {
+  // Real time here: axe-core schedules its own setTimeouts, so it cannot run under a paused page.clock.
+  test.setTimeout(240_000);
   await page.goto('/');
-  await axe(page, 'start');
+  await axe(page, 'start (timer On)');
   await page.locator('summary').click();
   await axe(page, 'start (how it works open)');
-  await tid(page, 'tee-off').click();
-  await expect(tid(page, 'play-screen')).toBeVisible();
-  await axe(page, 'play start');
+  await tid(page, 'timer-toggle').click();
+  await expect(tid(page, 'timer-toggle')).toHaveText('Timer: Off');
+  await axe(page, 'start (timer Off)');
+  await tid(page, 'timer-toggle').click();
+
+  await teeOff(page);
+  await axe(page, 'play start (timer running)');
   await page.keyboard.press('Enter');
   await axe(page, 'empty-submit error');
+  await expect(tid(page, 'timer-warning')).toHaveText('10 s left', { timeout: 15_000 });
+  await axe(page, 'timer warning at 10 s');
+  await expect(tid(page, 'timer-warning')).toHaveText('5 s left', { timeout: 10_000 });
+  await expect(tid(page, 'question-timer')).toHaveAttribute('data-timer-state', 'warning');
+  await axe(page, 'timer warning at 5 s');
+  await expect(tid(page, 'reveal-title')).toHaveText("Time's up", { timeout: 10_000 });
+  await axe(page, "Time's up reveal");
+
+  await teeOff(page);
   const m = new Model();
-  await stroke(page, m, 'rare');
+  await stroke(page, m, 'rare', { keep: true });
   await expect(tid(page, 'reveal-card')).toHaveAttribute('data-size', 'hero');
-  await axe(page, 'hero reveal (birdie stroke 1)');
-  await stroke(page, m, 'uncommon');
+  await expect(tid(page, 'question-ready')).toBeVisible();
+  await axe(page, 'hero reveal (birdie stroke 1) with question-ready');
+  await stroke(page, m, 'uncommon', { keep: true });
   await expect(tid(page, 'reveal-card')).toHaveAttribute('data-size', 'card');
   await axe(page, 'card reveal (uncommon)');
   await stroke(page, m, 'popular');
-  await expect(tid(page, 'reveal-card')).toHaveAttribute('data-hole-out', 'true');
-  await axe(page, 'finished hole with hole-out reveal (birdie)');
-  await tid(page, 'reveal-dismiss').click();
-  await axe(page, 'finished hole, reveal closed');
+  await axe(page, 'finished hole (birdie)');
+
   await teeOff(page);
   const bg = new Model();
-  await play(page, bg, ['legendary']);
+  await stroke(page, bg, 'legendary', { keep: true });
   await axe(page, 'hero reveal (legendary)');
-  await stroke(page, bg, 'wrong');
+  await stroke(page, bg, 'wrong', { keep: true });
   await expect(tid(page, 'reveal-hazard')).toHaveText('Bunker: escape question next');
   await axe(page, 'bunker with reveal');
-  await stroke(page, bg, 'wrong');
-  await axe(page, 'wrong escape reveal');
+  await dismiss(page, bg);
+  await expect(tid(page, 'timer-warning')).toHaveText('5 s left', { timeout: 20_000 });
+  await axe(page, 'bunker, timer warning at 5 s');
+  await expect(tid(page, 'reveal-card')).toHaveAttribute('data-timeout', 'true', { timeout: 10_000 });
+  await axe(page, "Time's up reveal in the bunker");
+
   await teeOff(page);
   await play(page, new Model(), Array(9).fill('wrong'));
   await axe(page, 'finished hole (pickup)');
+
+  await teeOff(page, { timer: false });
+  await axe(page, 'untimed play');
+  const u = new Model(false);
+  await play(page, u, ['rare', 'uncommon', 'popular']);
+  await axe(page, 'untimed finished');
 });
 
 test.describe('motion on', () => {
   test.use({ reducedMotion: 'no-preference' });
-  test('AC56: axe — zero violations mid-flight and on the landed Legendary hero (sparkles, motion on)', async ({ page }) => {
+  test('AC56: axe — zero violations mid-flight (flight note) and on the landed Legendary hero (sparkles, motion on)', async ({ page }) => {
     await teeOff(page);
     await page.keyboard.type('Offaly');
     await page.keyboard.press('Enter');
     await expect(tid(page, 'hole-progress')).toHaveAttribute('data-state', 'flying');
     await page.waitForTimeout(250);
+    await expect(tid(page, 'flight-note')).toBeVisible();
     await axe(page, 'flying');
     await expect(tid(page, 'hole-progress')).toHaveAttribute('data-state', 'landed', { timeout: 3000 });
     await page.waitForTimeout(400);
     await axe(page, 'landed legendary hero (motion on)');
     await shot(page, 'reveal-legendary-motion');
+  });
+});
+
+test.describe('desktop 1280×800', () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
+  test('AC56 (extra): axe — zero violations on desktop play, reveal and finished screens', async ({ page }) => {
+    await teeOff(page);
+    await axe(page, 'desktop play start');
+    const m = new Model();
+    await stroke(page, m, 'rare', { keep: true });
+    await axe(page, 'desktop hero reveal');
+    await play(page, m, ['uncommon', 'popular']);
+    await axe(page, 'desktop finished');
   });
 });
 
@@ -256,9 +312,10 @@ test('AC58: keyboard-open check at 390×500 — prompt, input and Hit fully visi
   const lines = await tid(page, 'shot-result').evaluate((el) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)));
   test.info().annotations.push({ type: 'shot-result lines at 390×500', description: String(lines) });
   await shot(page, 'keyboard-open-reveal');
-  await page.keyboard.type('N');
+  await page.keyboard.press('Enter');
   await expect(tid(page, 'reveal-card')).toHaveCount(0);
-  await visible('after birdie stroke 1 + one character');
+  await expect(tid(page, 'question-prompt')).toHaveAttribute('data-question-id', 'm1-us-states-mno');
+  await visible('after birdie stroke 1 + Enter (reveal gone, prompt shown)');
   await shot(page, 'keyboard-open');
 });
 
@@ -288,4 +345,41 @@ test('AC61: no uncovered horizontal band taller than 48 px (start, play start, f
   await play(page, new Model(), ['rare', 'uncommon', 'popular']);
   const fin = await maxGap(['hole-progress']);
   expect(fin.gap, `finished spans ${JSON.stringify(fin.spans)}`).toBeLessThanOrEqual(48);
+});
+
+test('AC84: no status-row separator at the start of a line (water state; 3-penalty state)', async ({ page }) => {
+  const lines = async (label: string) => {
+    const r = await tid(page, 'status-row').evaluate((ul) => {
+      const cs = getComputedStyle(ul);
+      const ub = ul.getBoundingClientRect();
+      const left = ub.left + parseFloat(cs.borderLeftWidth) + parseFloat(cs.paddingLeft);
+      const rightEdge = ub.right - parseFloat(cs.borderRightWidth) - parseFloat(cs.paddingRight);
+      const items = [...ul.querySelectorAll('li')].filter((li) => !(li as HTMLElement).hidden && getComputedStyle(li).display !== 'none').map((li) => {
+        const range = document.createRange();
+        range.selectNodeContents(li.firstChild!);
+        const tr = range.getBoundingClientRect();
+        return { text: li.textContent, l: tr.left, r: tr.right, top: Math.round(tr.top) };
+      });
+      const byLine: Record<number, typeof items> = {};
+      for (const it of items) (byLine[it.top] ??= []).push(it);
+      return { left, right: rightEdge, lines: Object.keys(byLine).map(Number).sort((a, b) => a - b).map((k) => byLine[k]) };
+    });
+    expect(r.lines.length, `${label}: two lines`).toBe(2);
+    for (const [i, line] of r.lines.entries()) {
+      const first = line.reduce((a, b) => (a.l < b.l ? a : b));
+      const last = line.reduce((a, b) => (a.r > b.r ? a : b));
+      expect(Math.abs(first.l - r.left), `${label}: line ${i + 1} starts with "${first.text}" at ${first.l} vs content left ${r.left}`).toBeLessThanOrEqual(1);
+      expect(last.r, `${label}: line ${i + 1} ends with "${last.text}" at ${last.r} ≤ content right ${r.right}`).toBeLessThanOrEqual(r.right + 0.01);
+    }
+    test.info().annotations.push({ type: `AC84 ${label}`, description: JSON.stringify(r) });
+  };
+  await teeOff(page);
+  const m = new Model();
+  await play(page, m, ['uncommon', 'wrong']);
+  expect(await visibleStatus(page)).toEqual(['258 yds to pin', 'Fairway', 'Driver', 'Strokes 3', '1 penalty']);
+  await lines('water');
+  await play(page, m, ['wrong', 'wrong']);
+  expect(await visibleStatus(page)).toEqual(['258 yds to pin', 'Fairway', 'Driver', 'Strokes 7', '3 penalties']);
+  await lines('3 penalties');
+  await shot(page, 'status-row-3-penalties');
 });
