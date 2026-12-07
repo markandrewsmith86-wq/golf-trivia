@@ -8,11 +8,11 @@ export const HOLE = {
   number: 1,
   name: 'The Creek',
   par: 4,
-  yardage: 400,
+  yardage: 440,
 } as const;
 
-/** Double par: the hole is picked up at this many strokes (§3.5). */
-export const PICKUP_STROKES = 8;
+/** The hole is picked up at this many strokes (§3.5). */
+export const PICKUP_STROKES = 9;
 /** Full shots stop this far from the pin at the closest (§3.2). */
 export const PIN_HIGH_YARDS = 3;
 /** A correct bunker escape moves the ball this far (§3.4). */
@@ -63,11 +63,14 @@ export const CLUB_NAME: Record<ClubId, string> = {
   putter: 'Putter',
 };
 
-/** Shortest club whose max covers the remaining distance; Putter on the green (§2). */
+/**
+ * Shortest club whose Popular shot still reaches the green, else Driver (§2):
+ * Putter ≤ 30, Wedge 31–60, Iron 61–84, Driver ≥ 85.
+ */
 export function clubFor(remaining: number): ClubId {
   if (remaining <= GREEN_YARDS) return 'putter';
-  if (remaining <= CLUB_MAX.wedge) return 'wedge';
-  if (remaining <= CLUB_MAX.iron) return 'iron';
+  if (remaining <= GREEN_YARDS + 30) return 'wedge'; // Wedge × 30% = 30
+  if (remaining <= GREEN_YARDS + 54) return 'iron'; // Iron × 30% = 54
   return 'driver';
 }
 
@@ -93,8 +96,8 @@ export function lieAfterMove(remaining: number): Lie {
 
 /** Hazard triggered by a wrong answer at this remaining yardage (§1.1). */
 export function hazardAt(remaining: number): Hazard {
-  if (remaining > 300) return 'rough';
-  if (remaining > 180) return 'water';
+  if (remaining > 340) return 'rough';
+  if (remaining > 200) return 'water';
   if (remaining > GREEN_YARDS) return 'bunker';
   return 'none';
 }
@@ -114,6 +117,7 @@ const LABELS: Record<number, string> = {
   2: 'Double Bogey',
   3: 'Triple Bogey',
   4: 'Quadruple Bogey',
+  5: 'Quintuple Bogey',
 };
 
 export function formatVsPar(vsPar: number): string {

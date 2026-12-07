@@ -6,23 +6,32 @@ import {
   currentQuestion,
   initialState,
   isOver,
+  lieStatus,
   submitAnswer,
   type GameState,
   type Outcome,
 } from './engine';
-import { answersOfTier, defaultBank } from './questions';
+import { answersOfTier, defaultBank, fixture } from './questions';
 import { scoreFor, TIERS } from './rules';
 import type { TierId } from './types';
 
 type Step = TierId | 'wrong';
-
 const WRONG = 'xyzzy';
+const VERIFIED_IDS = [
+  'm1-roi-counties',
+  'm1-us-states-mno',
+  'm1-eu-members',
+  'm1-greek-letters',
+  'm1-first-20-elements',
+  'm1-south-america',
+  'm1-eu-capitals',
+  'm1-eu-languages',
+  'm1-soviet-republics',
+];
 
-function outcomeOf(step: Step): Outcome {
-  return step === 'wrong' ? { kind: 'wrong' } : { kind: 'correct', tier: step };
-}
+const outcomeOf = (step: Step): Outcome => (step === 'wrong' ? { kind: 'wrong' } : { kind: 'correct', tier: step });
 
-/** Play a list of judged outcomes; returns every state after each stroke. */
+/** Play judged outcomes; returns every state after each stroke. */
 function playOutcomes(steps: Step[], from: GameState = initialState()): GameState[] {
   const states: GameState[] = [];
   let s = from;
@@ -33,7 +42,7 @@ function playOutcomes(steps: Step[], from: GameState = initialState()): GameStat
   return states;
 }
 
-/** Answer text of the required tier for the current question (or the sentinel / bunker answer). */
+/** Answer text of the required tier for the current question (first in file order), the sentinel, or the bunker answer. */
 function answerFor(state: GameState, step: Step | 'any'): string {
   const cur = currentQuestion(state)!;
   if (step === 'wrong') return WRONG;
@@ -41,10 +50,9 @@ function answerFor(state: GameState, step: Step | 'any'): string {
   return answersOfTier(cur.question, step)[0].text;
 }
 
-/** Play typed answers through submitAnswer, picking answers from the fixture by tier. */
-function playTyped(steps: (Step | 'any')[]): GameState[] {
+function playTyped(steps: (Step | 'any')[], from: GameState = initialState()): GameState[] {
   const states: GameState[] = [];
-  let s = initialState();
+  let s = from;
   for (const step of steps) {
     const r = submitAnswer(s, answerFor(s, step));
     expect(r.ok).toBe(true);
@@ -56,129 +64,108 @@ function playTyped(steps: (Step | 'any')[]): GameState[] {
 
 const last = <T,>(xs: T[]) => xs[xs.length - 1];
 
-describe('start state (§7)', () => {
-  it('starts at 400 yds on the tee with the Driver, 0 strokes, question 1', () => {
+describe('start state (§7.3)', () => {
+  it('starts at 440 yds on the tee with the Driver, 0 strokes, question m1-roi-counties', () => {
     const s = initialState();
-    expect(s).toMatchObject({ remaining: 400, lie: 'tee', strokes: 0, penalties: 0, holed: false, pickedUp: false });
+    expect(s).toMatchObject({ remaining: 440, lie: 'tee', strokes: 0, penalties: 0, answered: 0, correct: 0 });
     expect(currentClub(s)).toBe('driver');
     expect(clubLabel(s)).toBe('Driver (280 yds)');
-    expect(currentQuestion(s)).toMatchObject({ kind: 'main', question: { id: 'm1-ireland-counties' } });
-    expect(s.lastShot).toBeNull();
+    expect(currentQuestion(s)?.question.id).toBe('m1-roi-counties');
   });
 });
 
 describe('putting (§3.3)', () => {
-  it.each(TIERS)('AC5: a %s answer from <= 30 yds holes out and costs one stroke', (tier) => {
-    for (const r of [30, 3, 1]) {
+  it.each(TIERS)('AC5: from ≤ 30 yds a %s answer holes out; strokes +1', (tier) => {
+    for (const r of [1, 20, 30]) {
       const from: GameState = { ...initialState(), remaining: r, lie: 'green', strokes: 2, mainIndex: 2 };
       const s = applyOutcome(from, { kind: 'correct', tier });
-      expect(s.holed).toBe(true);
-      expect(s.strokes).toBe(3);
-      expect(s.remaining).toBe(0);
-      expect(s.lastShot?.message).toBe(`${tier[0].toUpperCase()}${tier.slice(1)} answer. Holed out in 3.`);
-      expect(currentQuestion(s)).toBeNull();
+      expect(s).toMatchObject({ holed: true, strokes: 3, remaining: 0 });
+      expect(s.lastShot).toMatchObject({ event: 'putt', moved: r, nominal: r });
     }
   });
 
   it('AC6: a wrong putt costs one stroke, no hazard, ball and lie unchanged, next main question', () => {
-    const from: GameState = { ...initialState(), remaining: 3, lie: 'green', strokes: 2, mainIndex: 2 };
+    const from: GameState = { ...initialState(), remaining: 20, lie: 'green', strokes: 2, mainIndex: 2 };
     const s = applyOutcome(from, { kind: 'wrong' });
-    expect(s).toMatchObject({ strokes: 3, remaining: 3, lie: 'green', penalties: 0, mainIndex: 3, holed: false });
-    expect(currentQuestion(s)).toMatchObject({ kind: 'main', question: { id: defaultBank.main[3].id } });
-    expect(s.lastShot).toMatchObject({ tier: 'miss', distance: 0, message: 'Not accepted. Missed putt. 3 yds to pin.' });
-    expect(clubLabel(s)).toBe('Putter');
+    expect(s).toMatchObject({ strokes: 3, remaining: 20, lie: 'green', penalties: 0, holed: false });
+    expect(s.lastShot?.message).toBe('Stroke 3: Not accepted. Missed putt. 20 yds to pin.');
+    expect(currentQuestion(s)).toMatchObject({ kind: 'main', question: { id: VERIFIED_IDS[3] } });
   });
 });
 
-describe('rough (§3.4)', () => {
-  it('AC8: wrong at the tee -> rough; next Legendary flies 196 to 204 fairway; following shot back to factor 100', () => {
-    const [s1, s2, s3] = playOutcomes(['wrong', 'legendary', 'common']);
-    expect(s1).toMatchObject({ strokes: 1, remaining: 400, lie: 'rough' });
-    expect(s1.lastShot?.message).toBe('Not accepted. In the rough: next shot at 70%. 400 yds to pin.');
+describe('hazards (§3.4, §10.4)', () => {
+  it('AC8: wrong at the tee → strokes 1, 440 rough; Legendary from rough (Driver 196) → 244 fairway; next shot factor 100', () => {
+    const [s1, s2, s3] = playOutcomes(['wrong', 'legendary', 'legendary']);
+    expect(s1).toMatchObject({ strokes: 1, remaining: 440, lie: 'rough' });
+    expect(s1.lastShot?.message).toBe('Stroke 1: Not accepted. In the rough: next shot at 70%. 440 yds to pin.');
     expect(clubLabel(s1)).toBe('Driver (280 yds) — 70% from rough');
-    expect(s2).toMatchObject({ strokes: 2, remaining: 204, lie: 'fairway' });
-    expect(s2.lastShot).toMatchObject({ distance: 196, message: 'Legendary answer. Driver 196 yds. 204 yds to pin, Fairway.' });
-    // Common Driver at factor 100 = 126 (at factor 70 it would be 88).
-    expect(s3.lastShot?.distance).toBe(126);
-    expect(s3.remaining).toBe(78);
+    expect(s2).toMatchObject({ strokes: 2, remaining: 244, lie: 'fairway' });
+    expect(s2.lastShot).toMatchObject({ moved: 196, nominal: 196 });
+    // 244 − 280 → capped at 3: factor 100 again (a 70% shot would be 196 → 48).
+    expect(s3.lastShot).toMatchObject({ nominal: 280, moved: 241 });
+    // A wrong answer from the rough keeps the lie rough.
+    expect(playOutcomes(['wrong', 'wrong'])[1].lie).toBe('rough');
   });
 
-  it('a second wrong answer from the rough keeps the lie rough', () => {
-    const [, s2] = playOutcomes(['wrong', 'wrong']);
-    expect(s2).toMatchObject({ strokes: 2, remaining: 400, lie: 'rough' });
+  it('AC9: Uncommon (440→258), wrong in band B → strokes 3, penalties 1, 258 fairway; next is main question 3', () => {
+    const [, s2] = playOutcomes(['uncommon', 'wrong']);
+    expect(s2).toMatchObject({ strokes: 3, penalties: 1, remaining: 258, lie: 'fairway' });
+    expect(s2.lastShot?.message).toBe('Stroke 2: Not accepted. In the water: 1 penalty stroke, ball dropped. 258 yds to pin.');
+    expect(currentQuestion(s2)).toMatchObject({ kind: 'main', question: { id: VERIFIED_IDS[2] } });
+    // The next answer is stroke 4.
+    expect(applyOutcome(s2, { kind: 'correct', tier: 'popular' }).lastShot?.message).toMatch(/^Stroke 4: /);
   });
-});
 
-describe('water (§3.4)', () => {
-  it('AC9: Uncommon then wrong in band B -> strokes 3, penalties 1, 218 fairway, next is main question 3', () => {
-    const [s1, s2] = playOutcomes(['uncommon', 'wrong']);
-    expect(s1.remaining).toBe(218);
-    expect(s2).toMatchObject({ strokes: 3, penalties: 1, remaining: 218, lie: 'fairway' });
-    expect(s2.lastShot?.message).toBe('Not accepted. In the water: 1 penalty stroke, ball dropped. 218 yds to pin.');
-    expect(currentQuestion(s2)).toMatchObject({ kind: 'main', question: { id: defaultBank.main[2].id } });
-    expect(defaultBank.main[2].id).toBe('m1-eu-members');
-  });
-});
-
-describe('bunker (§3.4)', () => {
-  it('AC10: wrong in band C -> bunker attempt 1, next question is a bunker question, main queue does not advance', () => {
+  it('AC10: wrong in band C → lie bunker, attempt 1, next is the next bunker question; main queue does not advance', () => {
     const [s1, s2] = playOutcomes(['legendary', 'wrong']);
-    expect(s1.remaining).toBe(120);
-    expect(s2).toMatchObject({ lie: 'bunker', bunkerAttempt: 1, strokes: 2, remaining: 120, mainIndex: 2 });
-    expect(s2.lastShot?.message).toBe('Not accepted. In the bunker: answer the escape question. 120 yds to pin.');
+    expect(s1.remaining).toBe(160);
+    expect(s2).toMatchObject({ lie: 'bunker', bunkerAttempt: 1, strokes: 2, remaining: 160, mainIndex: 2 });
     expect(currentQuestion(s2)).toMatchObject({ kind: 'bunker', question: { id: 'm1-bunker-tungsten' } });
-    expect(clubLabel(s2)).toBe('Wedge (bunker escape)');
     expect(currentClub(s2)).toBe('wedge');
-    // The escape attempt does not consume a main question.
+    expect(clubLabel(s2)).toBe('Wedge (bunker escape)');
+    expect(s2.lastShot?.message).toBe('Stroke 2: Not accepted. In the bunker: answer the escape question. 160 yds to pin.');
+    // A correct escape does not consume a main question either.
     const s3 = applyOutcome(s2, { kind: 'correct', tier: 'legendary' });
-    expect(s3.mainIndex).toBe(2);
-    expect(currentQuestion(s3)).toMatchObject({ kind: 'main', question: { id: 'm1-eu-members' } });
+    expect(currentQuestion(s3)).toMatchObject({ kind: 'main', question: { id: VERIFIED_IDS[2] } });
   });
 
-  it('AC11: correct escape moves max(r - 50, 3), fairway, next main question', () => {
-    const [, , s3] = playOutcomes(['legendary', 'wrong', 'legendary']);
-    expect(s3).toMatchObject({ remaining: 70, lie: 'fairway', bunkerAttempt: 0, strokes: 3 });
-    expect(s3.lastShot).toMatchObject({ tier: 'escape', distance: 50, message: 'Out of the bunker. 70 yds to pin, Fairway.' });
-    expect(currentQuestion(s3)?.kind).toBe('main');
+  it('AC11: correct escape max(r − 50, 3): 60 → 10 green (moved 50); 52 → 3 green (moved 49); 160 → 110 fairway', () => {
+    const esc = (r: number) =>
+      applyOutcome({ ...initialState(), remaining: r, lie: 'bunker', bunkerAttempt: 1, strokes: 2, mainIndex: 2 }, {
+        kind: 'correct',
+        tier: 'legendary',
+      });
+    expect(esc(60)).toMatchObject({ remaining: 10, lie: 'green', bunkerAttempt: 0 });
+    expect(esc(60).lastShot).toMatchObject({ tier: 'escape', moved: 50, nominal: 50 });
+    expect(esc(52)).toMatchObject({ remaining: 3, lie: 'green' });
+    expect(esc(52).lastShot).toMatchObject({ moved: 49, nominal: 50 });
+    expect(esc(160)).toMatchObject({ remaining: 110, lie: 'fairway' });
+    expect(esc(160).lastShot?.message).toBe('Stroke 3: Out of the bunker. 110 yds to pin, Fairway.');
+    expect(currentQuestion(esc(160))?.kind).toBe('main');
   });
 
-  it('AC11: greenside escape from 60 lands at 10 on the green; from 40 it stops at 3', () => {
-    const at60: GameState = { ...initialState(), remaining: 60, lie: 'bunker', bunkerAttempt: 1, strokes: 3, mainIndex: 3 };
-    const s = applyOutcome(at60, { kind: 'correct', tier: 'legendary' });
-    expect(s).toMatchObject({ remaining: 10, lie: 'green' });
-    expect(s.lastShot?.message).toBe('Out of the bunker. 10 yds to pin, Green.');
-    expect(currentQuestion(s)).toMatchObject({ kind: 'main', question: { id: defaultBank.main[3].id } });
-    const at40 = applyOutcome({ ...at60, remaining: 40 }, { kind: 'correct', tier: 'legendary' });
-    expect(at40).toMatchObject({ remaining: 3, lie: 'green' });
-  });
-
-  it('AC12: double miss -> dropped out at 120 fairway, strokes 4, penalties 0; a later visit restarts at attempt 1', () => {
-    const [, , s3, s4] = playOutcomes(['legendary', 'wrong', 'wrong', 'wrong']);
-    expect(s3).toMatchObject({ lie: 'bunker', bunkerAttempt: 2 });
-    expect(s3.lastShot?.message).toBe('Still in the bunker. One more escape attempt.');
-    expect(currentQuestion(s3)).toMatchObject({ kind: 'bunker', question: { id: 'm1-bunker-australia' } });
-    expect(s4).toMatchObject({ strokes: 4, penalties: 0, remaining: 120, lie: 'fairway', bunkerAttempt: 0 });
-    expect(s4.lastShot).toMatchObject({ tier: 'escape', message: 'Ball dropped out of the bunker. 120 yds to pin, Fairway.' });
-    // Main question 2 was consumed by the wrong answer that found the bunker; question 3 is next.
-    expect(currentQuestion(s4)).toMatchObject({ kind: 'main', question: { id: 'm1-eu-members' } });
+  it('AC12: double miss: Legendary (160), wrong → attempt 1, wrong → attempt 2, wrong → 160 fairway; strokes 4; new visit restarts at 1', () => {
+    const [, s2, s3, s4] = playOutcomes(['legendary', 'wrong', 'wrong', 'wrong']);
+    expect(s2).toMatchObject({ lie: 'bunker', bunkerAttempt: 1 });
+    expect(s3).toMatchObject({ lie: 'bunker', bunkerAttempt: 2, strokes: 3 });
+    expect(s3.lastShot?.message).toBe('Stroke 3: Still in the bunker. One more escape attempt.');
+    expect(s4).toMatchObject({ strokes: 4, penalties: 0, remaining: 160, lie: 'fairway', bunkerAttempt: 0 });
+    expect(s4.lastShot?.message).toBe('Stroke 4: Ball dropped out of the bunker. 160 yds to pin, Fairway.');
     const s5 = applyOutcome(s4, { kind: 'wrong' });
     expect(s5).toMatchObject({ lie: 'bunker', bunkerAttempt: 1 });
   });
 
-  it('AC13: the bunker queue wraps: the 5th escape attempt in one hole serves m1-bunker-tungsten again', () => {
-    // From the real start a 5th attempt needs 1 approach + 3 bunker entries + 4 attempts = 8 strokes, so the
-    // pickup ends the hole first. The wrap is therefore checked from a synthetic 0-stroke state in band C.
-    const from: GameState = { ...initialState(), remaining: 120, lie: 'fairway' };
+  it('AC13: the bunker queue wraps: from a synthetic 0-stroke bunker state the 5th escape attempt serves m1-bunker-tungsten', () => {
+    // From the real start a 5th attempt needs too many strokes (pickup ends the hole); checked synthetically.
+    let s: GameState = { ...initialState(), remaining: 120, lie: 'bunker', bunkerAttempt: 1 };
     const served: string[] = [];
-    let s = from;
-    for (let i = 0; i < 7; i++) {
+    while (served.length < 5) {
       const cur = currentQuestion(s)!;
       if (cur.kind === 'bunker') served.push(cur.question.id);
+      if (served.length === 5) break;
       s = applyOutcome(s, { kind: 'wrong' });
     }
-    // Strokes 7: entry, 2 misses (drop), entry, 2 misses (drop), entry -> 5th attempt is now served.
-    expect(s).toMatchObject({ strokes: 7, lie: 'bunker', bunkerAttempt: 1, pickedUp: false });
-    served.push(currentQuestion(s)!.question.id);
+    expect(s.pickedUp).toBe(false);
     expect(served).toEqual([
       'm1-bunker-tungsten',
       'm1-bunker-australia',
@@ -190,105 +177,151 @@ describe('bunker (§3.4)', () => {
 });
 
 describe('pickup (§3.5)', () => {
-  it('AC14: 8 wrong answers from the tee -> picked up, strokes 8, +4, no 9th question', () => {
-    const states = playOutcomes(Array<Step>(8).fill('wrong'));
-    const s = last(states);
-    expect(s).toMatchObject({ strokes: 8, pickedUp: true, holed: false });
-    expect(isOver(s)).toBe(true);
+  it('AC14: 9 wrong answers from the tee → strokes 9, picked up, "Picked up", +5; exactly the 9 verified ids served', () => {
+    const served: string[] = [];
+    let s = initialState();
+    while (!isOver(s)) {
+      served.push(currentQuestion(s)!.question.id);
+      s = submitAnswer(s, WRONG).state;
+    }
+    // Rough at the tee: the ball never moves, so every answer is a main question.
+    expect(served).toEqual(VERIFIED_IDS);
+    expect(s).toMatchObject({ strokes: 9, pickedUp: true, holed: false, answered: 9, correct: 0 });
+    expect(scoreFor(s.strokes, s.pickedUp)).toEqual({ label: 'Picked up', vsPar: 5, vsParText: '+5' });
+    expect(s.lastShot?.message).toBe(
+      'Stroke 9: Not accepted. In the rough: next shot at 70%. 440 yds to pin. Picked up after 9 strokes.',
+    );
+    expect(lieStatus(s)).toEqual({ id: 'picked-up', text: 'Picked up' });
+    expect(currentClub(s)).toBe('none');
+    expect(clubLabel(s)).toBe('—');
     expect(currentQuestion(s)).toBeNull();
-    expect(scoreFor(s.strokes, s.pickedUp)).toEqual({ label: 'Picked up', vsPar: 4, vsParText: '+4' });
-    expect(s.lastShot?.message).toBe(
-      'Not accepted. In the rough: next shot at 70%. 400 yds to pin. Picked up after 8 strokes.',
-    );
-    expect(states.slice(0, 7).every((x) => !isOver(x))).toBe(true);
-    // Further input is ignored.
     expect(applyOutcome(s, { kind: 'correct', tier: 'legendary' })).toBe(s);
-    expect(submitAnswer(s, 'Cork')).toMatchObject({ ok: false, reason: 'over' });
+    expect(submitAnswer(s, 'Dublin')).toMatchObject({ ok: false, reason: 'over' });
   });
 
-  it('AC15: water at 7 strokes ends the hole with score 8 picked up, not 9', () => {
-    const from: GameState = { ...initialState(), remaining: 250, lie: 'fairway', strokes: 7, mainIndex: 7 };
-    const s = applyOutcome(from, { kind: 'wrong' });
-    expect(s).toMatchObject({ strokes: 8, penalties: 1, pickedUp: true });
-    expect(scoreFor(s.strokes, s.pickedUp)).toMatchObject({ label: 'Picked up', vsPar: 4 });
-    expect(s.lastShot?.message).toBe(
-      'Not accepted. In the water: 1 penalty stroke, ball dropped. 250 yds to pin. Picked up after 8 strokes.',
+  it('AC15: water at 8 → score 9 picked up (not 10); holed on stroke 9 → Quintuple Bogey, +5, not picked up', () => {
+    const water = applyOutcome({ ...initialState(), remaining: 250, lie: 'fairway', strokes: 8, mainIndex: 8 }, { kind: 'wrong' });
+    expect(water).toMatchObject({ strokes: 9, penalties: 1, pickedUp: true });
+    expect(water.lastShot?.message).toBe(
+      'Stroke 9: Not accepted. In the water: 1 penalty stroke, ball dropped. 250 yds to pin. Picked up after 9 strokes.',
     );
-  });
-
-  it('pickup also applies on an escape attempt that reaches 8 strokes', () => {
-    const from: GameState = { ...initialState(), remaining: 120, lie: 'bunker', bunkerAttempt: 1, strokes: 7, mainIndex: 6 };
-    const s = applyOutcome(from, { kind: 'wrong' });
-    expect(s).toMatchObject({ strokes: 8, pickedUp: true });
+    const holed = applyOutcome({ ...initialState(), remaining: 20, lie: 'green', strokes: 8, mainIndex: 8 }, {
+      kind: 'correct',
+      tier: 'popular',
+    });
+    expect(holed).toMatchObject({ strokes: 9, holed: true, pickedUp: false });
+    expect(scoreFor(holed.strokes, holed.pickedUp)).toEqual({ label: 'Quintuple Bogey', vsPar: 5, vsParText: '+5' });
+    expect(lieStatus(holed)).toEqual({ id: 'holed', text: 'Holed' });
   });
 });
 
-describe('reference routes (§8.4)', () => {
-  const route = (tier: TierId) => playOutcomes(Array<Step>(8).fill(tier)).filter((_s, i, a) => i === 0 || !isOver(a[i - 1]));
-
-  it.each([
-    ['popular', [316, 232, 148, 94, 64, 34, 4, 0], 8, 'Quadruple Bogey'],
-    ['common', [274, 148, 67, 22, 0], 5, 'Bogey'],
-    ['uncommon', [218, 36, 3, 0], 4, 'Par'],
-    ['rare', [162, 9, 0], 3, 'Birdie'],
-  ] as const)('AC16: all-%s gives remaining %j and %i strokes', (tier, seq, strokes, label) => {
-    const states = route(tier);
-    expect(states.map((s) => s.remaining)).toEqual(seq);
-    const end = last(states);
-    expect(end).toMatchObject({ holed: true, pickedUp: false, strokes });
-    expect(scoreFor(end.strokes, end.pickedUp).label).toBe(label);
+describe('scripted routes (§10.1–§10.3)', () => {
+  const view = (s: GameState) => ({
+    remaining: s.holed ? 0 : s.remaining,
+    lie: lieStatus(s).id,
+    club: currentClub(s),
+    tier: s.lastShot?.tier,
+    distance: s.lastShot?.moved,
+    nominal: s.lastShot?.nominal,
+    message: s.lastShot?.message,
   });
 
-  it('AC16: all-Legendary holes out in 3', () => {
-    const states = route('legendary');
-    expect(states.map((s) => s.remaining)).toEqual([120, 3, 0]);
-  });
-
-  it('AC16: no sequence of correct answers holes out in fewer than 3 strokes (all 5x5 tier pairs)', () => {
-    for (const a of TIERS) {
-      for (const b of TIERS) {
-        const [s1, s2] = playOutcomes([a, b]);
-        expect(s1.holed || s2.holed, `${a},${b}`).toBe(false);
-        expect(s2.remaining).toBeGreaterThanOrEqual(3);
-      }
-    }
-  });
-
-  it('§8.1 birdie route via typed answers', () => {
-    const states = playTyped(['legendary', 'legendary', 'any']);
-    expect(states.map((s) => [s.remaining, s.lie])).toEqual([
-      [120, 'fairway'],
-      [3, 'green'],
-      [0, 'green'],
+  it('§10.1 birdie route: Rare, Uncommon, Popular putt', () => {
+    const states = playTyped(['rare', 'uncommon', 'popular']);
+    expect(states.map(view)).toEqual([
+      { remaining: 202, lie: 'fairway', club: 'driver', tier: 'rare', distance: 238, nominal: 238, message: 'Stroke 1: Rare answer. Driver 238 yds. 202 yds to pin, Fairway.' },
+      { remaining: 20, lie: 'green', club: 'putter', tier: 'uncommon', distance: 182, nominal: 182, message: 'Stroke 2: Uncommon answer. Driver 182 yds. 20 yds to pin, Green.' },
+      { remaining: 0, lie: 'holed', club: 'none', tier: 'popular', distance: 20, nominal: 20, message: 'Stroke 3: Popular answer. Holed out in 3.' },
     ]);
-    expect(states[1].lastShot?.message).toBe('Legendary answer. Iron 180 yds. 3 yds to pin, Green.');
-    expect(last(states)).toMatchObject({ strokes: 3, penalties: 0, holed: true });
+    expect(last(states).lastShot?.answer).toBe('France');
+    expect(last(states)).toMatchObject({ strokes: 3, penalties: 0, answered: 3, correct: 3 });
   });
 
-  it('§8.2 par route via typed answers', () => {
-    const states = playTyped(['rare', 'common', 'legendary', 'any']);
-    expect(states.map((s) => s.remaining)).toEqual([162, 81, 3, 0]);
-    expect(states[0].lastShot?.message).toBe('Rare answer. Driver 238 yds. 162 yds to pin, Fairway.');
-    expect(last(states)).toMatchObject({ strokes: 4, holed: true });
-    expect(scoreFor(4, false).label).toBe('Par');
+  it('§10.2 par route: Popular, Rare, Common capped pin-high, Popular putt', () => {
+    const states = playTyped(['popular', 'rare', 'common', 'popular']);
+    expect(states.map(view)).toEqual([
+      { remaining: 356, lie: 'fairway', club: 'driver', tier: 'popular', distance: 84, nominal: 84, message: 'Stroke 1: Popular answer. Driver 84 yds. 356 yds to pin, Fairway.' },
+      { remaining: 118, lie: 'fairway', club: 'driver', tier: 'rare', distance: 238, nominal: 238, message: 'Stroke 2: Rare answer. Driver 238 yds. 118 yds to pin, Fairway.' },
+      { remaining: 3, lie: 'green', club: 'putter', tier: 'common', distance: 115, nominal: 126, message: 'Stroke 3: Common answer. Driver 115 yds, stopped pin-high. 3 yds to pin, Green.' },
+      { remaining: 0, lie: 'holed', club: 'none', tier: 'popular', distance: 3, nominal: 3, message: 'Stroke 4: Popular answer. Holed out in 4.' },
+    ]);
+    expect(states[0].lastShot?.answer).toBe('Dublin');
+    expect(states[2].lastShot?.answer).toBe('Germany');
   });
 
-  it('§8.3 bogey-via-bunker route via typed answers', () => {
-    const states = playTyped(['legendary', 'wrong', 'any', 'rare', 'any']);
-    expect(states.map((s) => [s.remaining, s.lie])).toEqual([
-      [120, 'fairway'],
-      [120, 'bunker'],
-      [70, 'fairway'],
-      [3, 'green'],
-      [0, 'green'],
+  it('§10.3 bogey via bunker: Legendary, miss (bunker), escape W, Popular, Popular putt', () => {
+    const states = playTyped(['legendary', 'wrong', 'any', 'popular', 'popular']);
+    expect(states.map(view)).toEqual([
+      { remaining: 160, lie: 'fairway', club: 'driver', tier: 'legendary', distance: 280, nominal: 280, message: 'Stroke 1: Legendary answer. Driver 280 yds. 160 yds to pin, Fairway.' },
+      { remaining: 160, lie: 'bunker', club: 'wedge', tier: 'miss', distance: 0, nominal: 0, message: 'Stroke 2: Not accepted. In the bunker: answer the escape question. 160 yds to pin.' },
+      { remaining: 110, lie: 'fairway', club: 'driver', tier: 'escape', distance: 50, nominal: 50, message: 'Stroke 3: Out of the bunker. 110 yds to pin, Fairway.' },
+      { remaining: 26, lie: 'green', club: 'putter', tier: 'popular', distance: 84, nominal: 84, message: 'Stroke 4: Popular answer. Driver 84 yds. 26 yds to pin, Green.' },
+      { remaining: 0, lie: 'holed', club: 'none', tier: 'popular', distance: 26, nominal: 26, message: 'Stroke 5: Popular answer. Holed out in 5.' },
     ]);
     expect(currentQuestion(states[1])?.question.id).toBe('m1-bunker-tungsten');
-    expect(last(states)).toMatchObject({ strokes: 5, penalties: 0, holed: true });
+    expect(states[1].lastShot?.answer).toBe('xyzzy');
+    expect(states[2].lastShot?.answer).toBe('W');
+    expect(last(states)).toMatchObject({ strokes: 5, penalties: 0, answered: 5, correct: 4 });
+  });
+
+  it('§7.4: two identical misses in a row produce different, stroke-numbered messages', () => {
+    const [s1, s2] = playOutcomes(['wrong', 'wrong']);
+    expect(s1.lastShot?.message).toBe('Stroke 1: Not accepted. In the rough: next shot at 70%. 440 yds to pin.');
+    expect(s2.lastShot?.message).toBe('Stroke 2: Not accepted. In the rough: next shot at 70%. 440 yds to pin.');
   });
 });
 
-describe('input handling (§5)', () => {
-  it.each(['', '   ', '\t \n'])('AC19: empty input %j is rejected with no state change', (input) => {
+describe('strategies on the real fixture (§4.3, §4.5)', () => {
+  it('AC20: answering the k-th most common answer every stroke gives 6, 5, 4, 4, 3, 3 for k = 1..6', () => {
+    const totals = [1, 2, 3, 4, 5, 6].map((k) => {
+      let s = initialState();
+      while (!isOver(s)) {
+        const cur = currentQuestion(s)!;
+        s = submitAnswer(s, cur.question.answers[k - 1].text).state;
+      }
+      expect(s.holed).toBe(true);
+      return s.strokes;
+    });
+    expect(totals).toEqual([6, 5, 4, 4, 3, 3]);
+  });
+
+  it('AC21: one-miss table of §4.5 reproduces exactly; none is picked up', () => {
+    const table: Record<TierId, (number | null)[]> = {
+      legendary: [4, 5, 4, null, null, null],
+      rare: [5, 5, 4, null, null, null],
+      uncommon: [5, 6, 5, 5, null, null],
+      common: [6, 7, 6, 6, 6, null],
+      popular: [8, 8, 8, 8, 8, 7],
+    };
+    for (const tier of TIERS) {
+      table[tier].forEach((expected, i) => {
+        const missAt = i + 1;
+        let s = initialState();
+        let answers = 0;
+        let missed = false;
+        while (!isOver(s)) {
+          answers++;
+          if (answers === missAt) {
+            s = applyOutcome(s, { kind: 'wrong' });
+            missed = true;
+          } else {
+            s = applyOutcome(s, { kind: 'correct', tier });
+          }
+        }
+        if (expected === null) {
+          expect(missed, `${tier} miss at ${missAt} should not be reachable`).toBe(false);
+        } else {
+          expect(missed).toBe(true);
+          expect(s.pickedUp, `${tier} @${missAt}`).toBe(false);
+          expect(s.strokes, `${tier} miss at ${missAt}`).toBe(expected);
+        }
+      });
+    }
+  });
+});
+
+describe('input handling (§5, §6.5)', () => {
+  it.each(['', '   ', '\t \n'])('AC24: empty input %j is rejected; strokes, yardage, lie, queues and tallies unchanged', (input) => {
     const before = playOutcomes(['legendary', 'wrong'])[1];
     const snapshot = structuredClone(before);
     const r = submitAnswer(before, input);
@@ -297,36 +330,37 @@ describe('input handling (§5)', () => {
     expect(before).toEqual(snapshot);
   });
 
-  it('a wrong typed answer is a miss and reveals no accepted answer', () => {
+  it('a wrong typed answer is a miss and its message names no accepted answer', () => {
     const r = submitAnswer(initialState(), WRONG);
     expect(r.ok && r.state.lastShot?.tier).toBe('miss');
     const msg = r.state.lastShot!.message.toLowerCase();
     for (const a of defaultBank.main[0].answers) expect(msg).not.toContain(a.text.toLowerCase());
   });
 
-  it('AC20: the draft question is never served; 8 strokes serve the 8 verified main ids in order', () => {
+  it('AC25: the draft is never served; 9 strokes serve the 9 verified main ids of §6.2 in order', () => {
     const served: string[] = [];
     let s = initialState();
-    while (!isOver(s)) {
-      served.push(currentQuestion(s)!.question.id);
-      s = applyOutcome(s, { kind: 'correct', tier: 'popular' });
+    for (let i = 0; i < 9; i++) {
+      const cur = currentQuestion(s)!;
+      served.push(cur.question.id);
+      // Wrong at the tee keeps the ball in the rough: never a bunker, so every stroke is a main question.
+      s = applyOutcome(s, { kind: 'wrong' });
     }
-    expect(served).toEqual([
-      'm1-ireland-counties',
-      'm1-us-states',
-      'm1-eu-members',
-      'm1-greek-letters',
-      'm1-first-20-elements',
-      'm1-african-countries',
-      'm1-eu-capitals',
-      'm1-us-state-capitals',
-    ]);
+    expect(served).toEqual(VERIFIED_IDS);
+    expect(served).not.toContain('m1-draft-shakespeare');
+    expect(fixture.main[2].id).toBe('m1-draft-shakespeare');
+  });
+
+  it('a correct answer carries its canonical text and verified fact (Offaly)', () => {
+    const s = submitAnswer(initialState(), "king's county").state;
+    expect(s.lastShot).toMatchObject({ answer: 'Offaly', tier: 'legendary', fact: "Offaly was known as King's County until 1922." });
+    expect(submitAnswer(initialState(), 'Dublin').state.lastShot?.fact).toBeUndefined();
   });
 });
 
 describe('determinism and liveness', () => {
-  it('AC22: replaying the same answers from the start yields identical states after every stroke', () => {
-    const answers = ['Cork', 'xyzzy', 'Laois', 'xyzzy', 'W', 'Malta', 'Alpha', 'Ny', 'Helium'];
+  it('AC29: the same answer list from the start gives an identical state after every stroke', () => {
+    const answers = ['Mayo', 'Ohio', 'xyzzy', 'W', 'Malta', 'Alpha', 'Ny', 'Helium', 'Peru'];
     const run = () => {
       const out: GameState[] = [];
       let s = initialState();
@@ -339,8 +373,8 @@ describe('determinism and liveness', () => {
     expect(run()).toEqual(run());
   });
 
-  it('AC23: every reachable non-terminal state serves a question that accepts a correct answer', () => {
-    const key = (s: GameState) => JSON.stringify({ ...s, lastShot: null });
+  it('AC30: every reachable non-terminal state has a question that accepts a correct answer; every terminal state has a result', () => {
+    const key = (s: GameState) => JSON.stringify({ ...s, lastShot: null, answered: 0, correct: 0 });
     const seen = new Set<string>();
     const queue: GameState[] = [initialState()];
     let terminal = 0;
@@ -351,12 +385,12 @@ describe('determinism and liveness', () => {
       if (isOver(s)) {
         terminal++;
         expect(currentQuestion(s)).toBeNull();
-        expect(s.strokes).toBeLessThanOrEqual(8);
+        expect(s.strokes).toBeLessThanOrEqual(9);
+        expect(scoreFor(s.strokes, s.pickedUp).label).toBeTruthy();
         continue;
       }
       const cur = currentQuestion(s);
       expect(cur, key(s)).not.toBeNull();
-      // A correct typed answer exists and is accepted (strokes advance, not a miss).
       const r = submitAnswer(s, cur!.question.answers[0].text);
       expect(r.ok).toBe(true);
       expect(r.state.strokes).toBeGreaterThan(s.strokes);

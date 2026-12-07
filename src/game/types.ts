@@ -16,6 +16,8 @@ export interface Answer {
   aliases: string[];
   /** Fake number of players who gave this answer (main questions only). */
   count?: number;
+  /** Optional verified one-sentence fact shown in the reveal card. */
+  fact?: string;
 }
 
 export interface MainQuestion {
@@ -36,6 +38,8 @@ export interface BunkerQuestion {
 export interface QuestionFixture {
   fixture: boolean;
   _note: string;
+  /** Fake hole scores of 1,000 practice players, keyed by score (§6, §7.6). */
+  sampleScores: Record<string, number>;
   main: MainQuestion[];
   bunker: BunkerQuestion[];
 }
