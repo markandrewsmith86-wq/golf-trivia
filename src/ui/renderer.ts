@@ -484,7 +484,7 @@ export function createRenderer(canvas: CanvasLike, makeCanvas: MakeCanvas): Rend
       fill(ctx!, TOKENS.ink);
       alpha(ctx!, 0.3);
       const sw = Math.max(2, Math.round(sc.shadow.w / S));
-      rect(ax(sc.shadow.x - L.x0) - Math.floor(sw / 2), ax(sc.shadow.y), sw, 1);
+      rect(ax(sc.shadow.x - L.x0) - Math.floor(sw / 2), ax(sc.shadow.y + 2), sw, 1); // drawn 2 px under the ground point
       alpha(ctx!, 1);
     }
     sc.trail.forEach((p, i) => {

@@ -626,7 +626,8 @@ export async function checkLanded(page: Page, label: string, m: Model) {
   if ((await tid(page, 'reveal-card').count()) > 0) await checkRevealPlacement(page, label);
 }
 
-export interface TeeOffOpts { timer?: boolean; clock?: boolean; goto?: boolean }
+/** `weather` (M2, default calm) and `query` (extra URL parameters, e.g. `&perf=1`) choose the URL. */
+export interface TeeOffOpts { timer?: boolean; clock?: boolean; goto?: boolean; weather?: string; query?: string }
 
 /** Load, optionally turn the timer off, and press Enter on Tee off. With `clock`, page.clock is installed first (§12). */
 const CLOCKED = new WeakSet<Page>();
@@ -636,7 +637,7 @@ export async function teeOff(page: Page, opts: TeeOffOpts = {}) {
     await page.clock.install();
     CLOCKED.add(page);
   }
-  await page.goto('/?weather=calm&debug=scene');
+  await page.goto(`/?weather=${opts.weather ?? 'calm'}&debug=scene${opts.query ?? ''}`);
   await expect(tid(page, 'start-screen')).toBeVisible();
   if (CLOCKED.has(page)) {
     // After install the fake clock still flows with real time; pause it so only runFor moves time (§12).

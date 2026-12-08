@@ -442,7 +442,8 @@ export function sceneAt(inp: SceneInput): Scene {
   const yds = pose.ballS;
   const shadowA = pose.ballS - pose.camera;
   const sq = depthQ(shadowA);
-  const shadow = { x: ball.x + x0, y: ball.groundY + 2, w: Math.max(4, roundHalfUp(12 * sq)), h: Math.max(2, roundHalfUp(5 * sq)) };
+  // The shadow's y is the ball's ground point, so ball–shadow gap = the ball's height in px (0 at rest).
+  const shadow = { x: ball.x + x0, y: ball.groundY, w: Math.max(4, roundHalfUp(12 * sq)), h: Math.max(2, roundHalfUp(5 * sq)) };
 
   // Tag, counter.
   const resting = inp.phase !== 'flying';

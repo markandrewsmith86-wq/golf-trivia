@@ -84,10 +84,13 @@ export function selectWeather(search: string): Weather {
 
 // ---------------------------------------------------------------- copy (§2.8)
 
-/** `weather-title`: `Calm`, or `{Light|Strong} {headwind|tailwind}, {mph} mph`. */
+/**
+ * `weather-title`: `Calm`, or `{Light|Strong} {headwind|tailwind}`. Owner rule (M2 §12): words only, never a
+ * numeric speed or unit, on the card, the plate and the screen-reader text. The fixture's mph stays as data only.
+ */
 export function weatherTitle(w: Weather): string {
   if (w.strength === 'calm' || !w.direction) return 'Calm';
-  return `${w.strength === 'breeze' ? 'Light' : 'Strong'} ${w.direction}wind, ${w.mph} mph`;
+  return `${w.strength === 'breeze' ? 'Light' : 'Strong'} ${w.direction}wind`;
 }
 
 /** `weather-effect`: the percentages come from WIND_PCT, never typed by hand. */

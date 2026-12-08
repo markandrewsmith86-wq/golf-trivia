@@ -524,29 +524,31 @@ describe('A. wind copy (§2.5, §7)', () => {
     const copy: Record<string, [string, string, string]> = {
       calm: ['Calm', 'No wind today. Every shot flies its full distance.', 'Weather: calm. No effect on distance.'],
       'breeze-head': [
-        'Light headwind, 12 mph',
+        'Light headwind',
         'Into the wind, common answers lose the most. Legendary loses 1%, Rare 2%, Uncommon 4%, Common 6%, Popular 9%.',
-        'Weather: light headwind, 12 mph. Common answers lose the most distance.',
+        'Weather: light headwind. Common answers lose the most distance.',
       ],
       'strong-head': [
-        'Strong headwind, 24 mph',
+        'Strong headwind',
         'Into the wind, common answers lose the most. Legendary loses 2%, Rare 3%, Uncommon 6%, Common 10%, Popular 18%.',
-        'Weather: strong headwind, 24 mph. Common answers lose the most distance.',
+        'Weather: strong headwind. Common answers lose the most distance.',
       ],
       'breeze-tail': [
-        'Light tailwind, 12 mph',
+        'Light tailwind',
         'With the wind behind you, rare answers gain the most. Legendary gains 5%, Rare 4%, Uncommon 3%, Common 2%, Popular 1%.',
-        'Weather: light tailwind, 12 mph. Rare answers gain the most distance.',
+        'Weather: light tailwind. Rare answers gain the most distance.',
       ],
       'strong-tail': [
-        'Strong tailwind, 24 mph',
+        'Strong tailwind',
         'With the wind behind you, rare answers gain the most. Legendary gains 10%, Rare 8%, Uncommon 6%, Common 4%, Popular 3%.',
-        'Weather: strong tailwind, 24 mph. Rare answers gain the most distance.',
+        'Weather: strong tailwind. Rare answers gain the most distance.',
       ],
     };
     for (const id of IDS) {
       const w = W(id);
       expect([weatherTitle(w), weatherEffect(w), weatherPlateText(w)], id).toEqual(copy[id]);
+      // Owner rule (§12): wind is described in words only — no numeric speed, no mph or km/h.
+      for (const t of [weatherTitle(w), weatherPlateText(w)]) expect(t, `${id}: ${t}`).not.toMatch(/\d|mph|km\/?h/i);
     }
     expect(IDS.map((id) => pennantFor(W(id)))).toEqual(['hang', 'half', 'flat', 'half', 'flat']);
     expect(IDS.map((id) => apexFactor(W(id)))).toEqual([1, 1.15, 1.15, 0.9, 0.9]);

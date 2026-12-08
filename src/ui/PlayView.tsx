@@ -37,7 +37,12 @@ interface PerfLog {
   frames: { t: number; drawMs: number }[];
   redraws: number;
 }
-type HookWindow = Window & { __longShotScene?: () => Scene | null; __longShotPerf?: PerfLog };
+type HookWindow = Window & {
+  __longShotScene?: () => Scene | null;
+  /** Tests only (with the scene hook): every colour and alpha the renderer has set (AC22, AC31). */
+  __longShotColours?: () => { colours: string[]; alphas: number[] } | null;
+  __longShotPerf?: PerfLog;
+};
 
 
 /**
@@ -101,10 +106,19 @@ export function PerspectiveView(props: ViewProps) {
   // The scene hook and perf log (§3.12, §3.8).
   useEffect(() => {
     const w = window as HookWindow;
-    if (VIEW_FLAGS.scene) w.__longShotScene = () => lastScene.current;
+    if (VIEW_FLAGS.scene) {
+      w.__longShotScene = () => lastScene.current;
+      w.__longShotColours = () => {
+        const r = rendererRef.current;
+        return r ? { colours: [...r.colours], alphas: [...r.alphas] } : null;
+      };
+    }
     if (VIEW_FLAGS.perf && !w.__longShotPerf) w.__longShotPerf = { frames: [], redraws: 0 };
     return () => {
-      if (VIEW_FLAGS.scene) delete w.__longShotScene;
+      if (VIEW_FLAGS.scene) {
+        delete w.__longShotScene;
+        delete w.__longShotColours;
+      }
     };
   }, []);
 
@@ -201,8 +215,10 @@ export function PerspectiveView(props: ViewProps) {
     const counter = counterRef.current;
     if (counter && scene.counter) {
       counter.style.transform = `translate(${px(scene.counter.rect.x - x0)}, ${px(scene.counter.rect.y)})`;
-      const text = `+${scene.counter.value} yds`;
+      // Never "+0 yds" (M1 rule): the counter stays empty and hidden until the ball has moved a yard.
+      const text = scene.counter.value >= 1 ? `+${scene.counter.value} yds` : '';
       if (counter.textContent !== text) counter.textContent = text;
+      counter.style.visibility = text ? '' : 'hidden';
     }
     const mm = p.minimapRef.current;
     if (mm) {
