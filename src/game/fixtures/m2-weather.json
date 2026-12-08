@@ -1,0 +1,12 @@
+{
+  "fixture": true,
+  "_note": "M2 designed weather. Same for every player; no external feed. M4 replaces this with the weather stored in the daily course record.",
+  "default": "strong-head",
+  "weather": [
+    { "id": "calm",        "strength": "calm",   "direction": null,   "mph": 0  },
+    { "id": "breeze-head", "strength": "breeze", "direction": "head", "mph": 12 },
+    { "id": "strong-head", "strength": "strong", "direction": "head", "mph": 24 },
+    { "id": "breeze-tail", "strength": "breeze", "direction": "tail", "mph": 12 },
+    { "id": "strong-tail", "strength": "strong", "direction": "tail", "mph": 24 }
+  ]
+}

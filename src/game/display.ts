@@ -121,6 +121,8 @@ export interface RevealCopy {
   note?: string;
   hazard?: string;
   fact?: string;
+  /** (M2 §2.5) `reveal-wind`: correct full shots whose wind effect is not 0. */
+  wind?: string;
 }
 
 /**
@@ -140,11 +142,13 @@ export function revealCopy(shot: ShotResult, state: GameState): RevealCopy | nul
     return { ...base, size: 'card', tone: 'escape', title: 'Escaped', answer, yards: `+${shot.moved} yds`, note: 'Back in play.' };
   }
   const tier = shot.tier as TierId;
+  const wind = revealWind(shot);
   const share = shot.count !== undefined && shot.players ? `${pct(shot.count, shot.players)} of players gave this answer` : undefined;
   return {
     ...base,
     ...(share ? { share } : {}),
     ...(shot.fact ? { fact: shot.fact } : {}),
+    ...(wind ? { wind } : {}),
     size: tier === 'legendary' || tier === 'rare' ? 'hero' : 'card',
     tone: tier,
     title: TIER_NAME[tier],
@@ -152,6 +156,12 @@ export function revealCopy(shot: ShotResult, state: GameState): RevealCopy | nul
     yards: `+${shot.moved} yds`,
     note: FRAMING[tier],
   };
+}
+
+/** (M2 §2.5) `reveal-wind` text: `Headwind cost {n} yds` / `Tailwind added {n} yds`, or null. */
+export function revealWind(shot: ShotResult): string | null {
+  if (shot.event !== 'full-shot' || !shot.correct || !shot.windEffect) return null;
+  return shot.windEffect < 0 ? `Headwind cost ${-shot.windEffect} yds` : `Tailwind added ${shot.windEffect} yds`;
 }
 
 /** `result-last` (§7.6): the holing putt, only when holed. No share: on the green any answer holes out. */

@@ -20,6 +20,7 @@ import {
   shotDistance,
 } from './rules';
 import type { BunkerQuestion, ClubId, Lie, MainQuestion, QuestionBank, TierId } from './types';
+import { CALM, type Weather } from './weather';
 
 export type ShotTier = TierId | 'miss' | 'escape';
 
@@ -59,6 +60,11 @@ export interface ShotResult {
   pickedUp: boolean;
   /** True when the question timed out (§3.6): `data-timeout`. Nothing was submitted, so `answer` is ''. */
   timeout: boolean;
+  /**
+   * (M2 §2.5) Correct full shots only: the yards the wind changed on this shot, `moved − calmMoved` with the
+   * same club and lie (< 0 headwind cost, > 0 tailwind gain, 0 no change).
+   */
+  windEffect?: number;
 }
 
 export interface GameState {
@@ -82,6 +88,8 @@ export interface GameState {
   timed: boolean;
   /** Questions that timed out this hole (`hole-result[data-timeouts]`). */
   timeouts: number;
+  /** (M2 §2.7) The day's weather, fixed for the round: set at Tee off and kept by Play again. */
+  weather: Weather;
 }
 
 export type Outcome =
@@ -107,11 +115,12 @@ export const START_STATE: GameState = Object.freeze({
   lastShot: null,
   timed: true,
   timeouts: 0,
+  weather: CALM,
 }) as GameState;
 
-/** The start of a hole. `timed` defaults to true (Timer: On, §3.6). */
-export function initialState(opts: { timed?: boolean } = {}): GameState {
-  return { ...START_STATE, timed: opts.timed ?? true };
+/** The start of a hole. `timed` defaults to true (Timer: On, §3.6); `weather` to calm (M2 §2.7). */
+export function initialState(opts: { timed?: boolean; weather?: Weather } = {}): GameState {
+  return { ...START_STATE, timed: opts.timed ?? true, weather: opts.weather ?? CALM };
 }
 
 export function isOver(state: GameState): boolean {
@@ -121,7 +130,7 @@ export function isOver(state: GameState): boolean {
 /** Club in play, or 'none' once the hole is over; escapes are played with the wedge (§3.4, §7.3). */
 export function currentClub(state: GameState): ClubId | 'none' {
   if (isOver(state)) return 'none';
-  return state.lie === 'bunker' ? 'wedge' : clubFor(state.remaining);
+  return state.lie === 'bunker' ? 'wedge' : clubFor(state.remaining, state.weather);
 }
 
 /** Lie id and text for the status row, including the hole-over values (§7.3). */
@@ -191,7 +200,7 @@ export function applyOutcome(state: GameState, outcome: Outcome): GameState {
   if (state.lie === 'bunker') return applyEscape(state, outcome);
 
   const next: GameState = { ...state, strokes: state.strokes + 1, mainIndex: state.mainIndex + 1 };
-  const club = clubFor(state.remaining);
+  const club = clubFor(state.remaining, state.weather);
   const r = state.remaining;
 
   if (outcome.kind === 'correct') {
@@ -212,17 +221,19 @@ export function applyOutcome(state: GameState, outcome: Outcome): GameState {
         body: `${tierName} answer. Holed out in ${next.strokes}.`,
       });
     }
-    const nominal = shotDistance(CLUB_MAX[club], outcome.tier, state.lie);
+    const nominal = shotDistance(CLUB_MAX[club], outcome.tier, state.lie, state.weather);
     const remaining = land(r, nominal);
     const moved = r - remaining;
     const lie = lieAfterMove(remaining);
+    const windEffect = windEffectOf(r, moved, CLUB_MAX[club], outcome.tier, state.lie);
     const capped = nominal > moved ? ', stopped pin-high' : '';
     return finish(state, { ...next, remaining, lie }, true, {
       event: 'full-shot',
       moved,
       nominal,
+      windEffect,
       ...extra,
-      body: `${tierName} answer. ${CLUB_NAME[club]} ${moved} yds${capped}. ${remaining} yds to pin, ${LIE_NAME[lie]}.`,
+      body: `${tierName} answer. ${CLUB_NAME[club]} ${moved} yds${windClause(windEffect)}${capped}. ${remaining} yds to pin, ${LIE_NAME[lie]}.`,
     });
   }
 
@@ -331,7 +342,23 @@ export function timeoutAnswer(state: GameState): TimeoutResult {
   return { ok: true, state: applyOutcome(state, { kind: 'wrong', timeout: true }) };
 }
 
-/** Play again (§7.6): a fresh hole with the same timer setting. */
+/** Play again (§7.6): a fresh hole with the same timer setting and the same weather (M2 §2.1). */
 export function restart(state: GameState): GameState {
-  return initialState({ timed: state.timed });
+  return initialState({ timed: state.timed, weather: state.weather });
+}
+
+/**
+ * (M2 §2.5) The yards the wind actually changed on a full shot from r that moved `moved`: the same club and
+ * lie in calm would have moved r − max(r − D(calm), 3).
+ */
+export function windEffectOf(r: number, moved: number, clubMax: number, tier: TierId, lie: Lie): number {
+  const calmMoved = r - land(r, shotDistance(clubMax, tier, lie, CALM));
+  return moved - calmMoved;
+}
+
+/** (M2 §2.5) `, headwind cost {n} yds` / `, tailwind added {n} yds`, or nothing when the wind changed nothing. */
+export function windClause(windEffect: number): string {
+  if (windEffect < 0) return `, headwind cost ${-windEffect} yds`;
+  if (windEffect > 0) return `, tailwind added ${windEffect} yds`;
+  return '';
 }

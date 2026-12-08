@@ -1,7 +1,11 @@
 /**
  * Pure, deterministic M1 rules (specs/M1.md §1–§4). Integer arithmetic only.
  */
+import { TIER_PCT } from './tiers';
 import type { ClubId, Hazard, Lie, TierId } from './types';
+import { CALM, windPct, type Weather } from './weather';
+
+export { TIERS, TIER_NAME, TIER_PCT } from './tiers';
 
 export const HOLE = {
   course: 'Gorsemoor Links',
@@ -21,24 +25,6 @@ export const BUNKER_ESCAPE_YARDS = 50;
 export const BUNKER_MAX_ATTEMPTS = 2;
 /** Remaining yardage at or under which the ball is on the green. */
 export const GREEN_YARDS = 30;
-
-export const TIERS: readonly TierId[] = ['legendary', 'rare', 'uncommon', 'common', 'popular'];
-
-export const TIER_PCT: Record<TierId, number> = {
-  legendary: 100,
-  rare: 85,
-  uncommon: 65,
-  common: 45,
-  popular: 30,
-};
-
-export const TIER_NAME: Record<TierId, string> = {
-  legendary: 'Legendary',
-  rare: 'Rare',
-  uncommon: 'Uncommon',
-  common: 'Common',
-  popular: 'Popular',
-};
 
 /** Rarity tier for an answer given by `count` of `players` players (§3.1). */
 export function tierFor(count: number, players: number): TierId {
@@ -64,13 +50,13 @@ export const CLUB_NAME: Record<ClubId, string> = {
 };
 
 /**
- * Shortest club whose Popular shot still reaches the green, else Driver (§2):
- * Putter ≤ 30, Wedge 31–60, Iron 61–84, Driver ≥ 85.
+ * Shortest club whose Popular shot still reaches the green, else Driver (M1 §2, M2 §2.4), computed with
+ * the day's weather. Calm: Putter ≤ 30, Wedge 31–60, Iron 61–84, Driver ≥ 85.
  */
-export function clubFor(remaining: number): ClubId {
+export function clubFor(remaining: number, weather: Weather = CALM): ClubId {
   if (remaining <= GREEN_YARDS) return 'putter';
-  if (remaining <= GREEN_YARDS + 30) return 'wedge'; // Wedge × 30% = 30
-  if (remaining <= GREEN_YARDS + 54) return 'iron'; // Iron × 30% = 54
+  if (remaining <= GREEN_YARDS + shotDistance(CLUB_MAX.wedge, 'popular', 'fairway', weather)) return 'wedge';
+  if (remaining <= GREEN_YARDS + shotDistance(CLUB_MAX.iron, 'popular', 'fairway', weather)) return 'iron';
   return 'driver';
 }
 
@@ -79,9 +65,12 @@ export function lieFactor(lie: Lie): number {
   return lie === 'rough' ? 70 : 100;
 }
 
-/** Shot distance in yards, rounded half up with integers only (§3.2). */
-export function shotDistance(clubMax: number, tier: TierId, lie: Lie): number {
-  return Math.floor((clubMax * TIER_PCT[tier] * lieFactor(lie) + 5000) / 10000);
+/**
+ * Shot distance in yards (M1 §3.2, M2 §2.3): club max × tier × lie × weather factor, rounded half up with
+ * integers only. In calm (factor 100) this is exactly M1's floor((clubMax × tier × lie + 5000) / 10000).
+ */
+export function shotDistance(clubMax: number, tier: TierId, lie: Lie, weather: Weather = CALM): number {
+  return Math.floor((clubMax * TIER_PCT[tier] * lieFactor(lie) * windPct(weather, tier) + 500000) / 1000000);
 }
 
 /** Where the ball lands: never past or in the hole on a full shot (§3.2). */
