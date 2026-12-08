@@ -159,3 +159,4 @@ Each entry: date, milestone, decision, reason.
 - 2026-12-08 · M2 post-pass · (engineer) Not done, for the designer (M3 carry-overs): should-fix 6 (compact `shot-result` ellipsis), the tablet layout, and should-fix 7 (long-drive shadow/apex), which conflicts with §3.1's 30% shadow cap and §3.6's fixed apex projection and needs a design call.
 - 2026-12-08 · M2 · OWNER APPROVED M2.
 - 2026-12-08 · M3 scope · OWNER: wants spelling help for misspelled answers, e.g. "did you mean this?". It belongs in M3 (question modes and answer matching), where fuzzy matching was already planned. Details put to the owner before the M3 spec.
+- 2026-12-08 · M3 spelling · OWNER: auto-accept close typos, with no "did you mean" prompt before submit (it would leak answers). The reveal shows "Accepted as <answer>". A corrected answer scores exactly the same as a perfectly spelled one.
