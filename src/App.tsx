@@ -28,7 +28,7 @@ import {
 } from './game/display';
 import { EMPTY_ANSWER_MESSAGE, currentQuestion, isOver, lieStatus, type GameState } from './game/engine';
 import { HOLE, scoreFor } from './game/rules';
-import { REVEAL_FADE_OUT_MS, fractionLeft, nextTickAt } from './game/timing';
+import { REVEAL_FADE_OUT_MS, REVEAL_GUARD_MS, fractionLeft, nextTickAt } from './game/timing';
 import { HazardLegend, HoleMap, HolePreview } from './ui/HoleMap';
 import { intersects, mapLayout, yAt, type Band } from './ui/layout';
 import {
@@ -865,6 +865,13 @@ function ResultPanel({
 }) {
   const score = scoreFor(game.strokes, game.pickedUp);
   const note = resultNote(game.correct, game.answered, game.strokes);
+  // Post-M1 fix (critic loop 5): a double press on the final putt must not restart the round before the
+  // result is seen. Play again ignores activations for REVEAL_GUARD_MS after the result appears.
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    const id = setTimeout(() => setArmed(true), REVEAL_GUARD_MS);
+    return () => clearTimeout(id);
+  }, []);
   const lastLine = resultLast(game);
   return (
     <section
@@ -920,7 +927,16 @@ function ResultPanel({
           {note}
         </p>
       )}
-      <button type="button" className="cta again" data-testid="play-again" ref={againRef} onClick={onAgain}>
+      <button
+        type="button"
+        className="cta again"
+        data-testid="play-again"
+        data-armed={armed ? 'true' : 'false'}
+        ref={againRef}
+        onClick={() => {
+          if (armed) onAgain();
+        }}
+      >
         Play again
       </button>
     </section>

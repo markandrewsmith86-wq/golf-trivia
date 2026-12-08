@@ -4,7 +4,7 @@ Each milestone runs the gauntlet loop: game-designer → engineer → playtester
 
 | # | Milestone | Status |
 |---|-----------|--------|
-| M1 | Core loop (local, no backend) | Loop 5 in progress (last allowed loop) |
+| M1 | Core loop (local, no backend) | Passed (loop 5), awaiting owner approval |
 | M2 | Hole art and ball flight | Not started |
 | M3 | Question modes and answer matching | Not started |
 | M4 | Daily round and live rarity | Not started |
@@ -43,3 +43,4 @@ Emoji share card with no spoilers (an untimed round is marked as untimed on the 
 - M1 loop 4 (owner feedback: timer, reveal auto-dismiss, answer-free prompts) · designer: spec v4 (87 criteria) · engineer: 122 unit tests; desktop bug root cause = focus lost to body, so keys never reached the input · playtester: **87/87 PASS**, 97 e2e · critic: **FAIL** (spec 4, code 4, a11y 3, art 4, hard limits 5, fun 3). Blockers: paste/dictation/Android IME text enters the input with the reveal still up; reveal auto-dismisses in a hidden tab, so the next question starts and times out unseen. Polish: double-Enter skips the reveal; untimed rounds and touch users need to keep the reveal open.
 - M1 loop 5 (last allowed loop) · designer: spec v4.1 (92 criteria): text by insertText/paste/Android keydown dismisses the reveal and lands in the input; the reveal countdown pauses in a hidden or blurred window (question clock unchanged); 300 ms guard and no repeat-key actions; untimed reveals never auto-dismiss; tap pins a reveal; `last-shot` line keeps share % and fact; cleanups (counts, AC75, ≤ 204 px sheet, timeouts in the tally, bunkers off the tag lane, untimed rounds not ranked).
 - M1 loop 5 · engineer: v4.1 implemented (text-event and Android dismiss, hidden/blur pause, 300 ms guard and `data-armed`, no repeat-key actions, untimed reveals never auto-dismiss, pin, `last-shot`, tally with timeouts, `result-unranked`, bunkers moved off the tag lane with `bunkerRects`); 133 unit tests green; the critic's three loop-4 probes reproduced and fixed (53/53 scratch checks, not in e2e/). The loop-4 e2e harness must wait for `data-armed` (playtester).
+- M1 loop 5 · designer: spec v4.1 (92 criteria) · engineer: 133 unit tests · playtester: **92/92 PASS**, 193 e2e · critic: **PASS** (spec 4, code 4, a11y 4, art 4, hard limits 5, fun 4). Post-pass fix from the critic: Play again guarded for 300 ms so a double press on the final putt can't wipe the result (unit test added; full e2e re-run 193/193). Carry-overs for M2: window refocus dismisses a paused/pinned reveal; guard-window keypress then instant tab switch; screen readers not told the new prompt; touch wording for "Press Enter"; reveal half-covers the 300 sign; short viewports.

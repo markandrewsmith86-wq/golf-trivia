@@ -258,6 +258,12 @@ describe('play screen (§7.2–§7.6), reduced motion', () => {
     expect(document.activeElement).toBe(byId('play-again'));
     expect(document.body.textContent).not.toContain('+0 yds');
 
+    // Post-M1 fix: a second press straight after the final putt must not wipe the result.
+    expect(attr('play-again', 'data-armed')).toBe('false');
+    fireEvent.click(byId('play-again'));
+    expect(byId('hole-result')).toBeTruthy();
+    await waitFor(() => expect(attr('play-again', 'data-armed')).toBe('true'));
+
     await user.keyboard('{Enter}');
     expect(attr('distance-to-pin', 'data-yards')).toBe('440');
     expect(attr('lie', 'data-lie')).toBe('tee');

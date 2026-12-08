@@ -539,6 +539,9 @@ export async function expectState(page: Page, m: Model) {
     await expect(tid(page, 'play-again')).toBeVisible();
     await expect(tid(page, 'play-again')).toHaveText('Play again');
     await expect(tid(page, 'play-again')).toBeFocused();
+    // Post-M1 fix: Play again is guarded for REVEAL_GUARD_MS after the result appears.
+    if (CLOCKED.has(page) && (await tid(page, 'play-again').getAttribute('data-armed')) === 'false') await page.clock.runFor(REVEAL_GUARD_MS);
+    await expect(tid(page, 'play-again')).toHaveAttribute('data-armed', 'true');
   } else {
     await expect(tid(page, 'hole-result')).toHaveCount(0);
     await expect(tid(page, 'play-again')).toHaveCount(0);
