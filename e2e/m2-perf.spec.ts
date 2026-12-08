@@ -62,6 +62,7 @@ test('AC32: performance under the mid-range phone profile (§7.2 route, strong h
   const ltMoving: number[] = [];
   const ltTransition: number[] = [];
   const drives: string[] = [];
+  const windows: { k: number; from: number; to: number }[] = [];
   for (let k = 0; k < ROUTE_72.length; k++) {
     await dismissReveal(page);
     const t0 = await page.evaluate(() => performance.now());
@@ -86,6 +87,7 @@ test('AC32: performance under the mid-range phone profile (§7.2 route, strong h
       const lt = w.__lt.filter((e) => e.start >= from && e.start <= land);
       const inTransition = (e: { start: number }) => (e.start >= pre && e.start < subEnd) || e.start >= landFrom;
       return {
+        span: [pre, land] as [number, number],
         iv: win.slice(1).map((x, i) => x.t - win[i].t),
         pre: a > 0 ? xs[a].t - xs[a - 1].t : 0,
         ltT: lt.filter(inTransition).map((e) => e.dur),
@@ -93,6 +95,7 @@ test('AC32: performance under the mid-range phone profile (§7.2 route, strong h
         ms: win.length ? land - win[0].t : 0,
       };
     }, t0);
+    windows.push({ k: k + 1, from: r.span[0], to: r.span[1] });
     const mv = r.iv.slice(1, -1);
     const tr = [r.pre, r.iv[0], r.iv[r.iv.length - 1]];
     if (k < 6) {
@@ -108,8 +111,16 @@ test('AC32: performance under the mid-range phone profile (§7.2 route, strong h
     );
   }
   await expect(tid(page, 'result-label')).toHaveText('Triple Bogey (+3)');
-  const draw = await page.evaluate(() => (window as unknown as { __longShotPerf: { frames: { drawMs: number }[]; redraws: number } }).__longShotPerf);
+  const draw = await page.evaluate(() => (window as unknown as { __longShotPerf: { frames: { t: number; drawMs: number }[]; redraws: number } }).__longShotPerf);
   const drawMs = draw.frames.map((f) => f.drawMs);
+  // The three slowest draws, and where each fell (in a stroke's flight window, or between strokes).
+  const slowest = [...draw.frames]
+    .sort((p, q) => q.drawMs - p.drawMs)
+    .slice(0, 3)
+    .map((f) => {
+      const w = windows.find((x) => f.t >= x.from && f.t <= x.to);
+      return `${f.drawMs.toFixed(1)} ms (${w ? `stroke ${w.k} flight` : 'between strokes'})`;
+    });
   await ctx.close();
 
   const r = {
@@ -124,7 +135,7 @@ test('AC32: performance under the mid-range phone profile (§7.2 route, strong h
     },
     moving: { intervals: moving.length, max: +Math.max(...moving).toFixed(1), longtasks: ltMoving.map((d) => +d.toFixed(0)) },
     transition: { intervals: transition.length, max: +Math.max(...transition).toFixed(1), longtasks: ltTransition.map((d) => +d.toFixed(0)) },
-    drawMs: { frames: drawMs.length, redraws: draw.redraws, p95: +pct(drawMs, 95).toFixed(2), max: +Math.max(...drawMs).toFixed(2) },
+    drawMs: { frames: drawMs.length, redraws: draw.redraws, p95: +pct(drawMs, 95).toFixed(2), max: +Math.max(...drawMs).toFixed(2), slowest },
   };
   console.log(`AC32 perf (CPU ×4, dSF 3, 390×844, strong headwind):\n${drives.join('\n')}\n${JSON.stringify(r, null, 2)}`);
   test.info().annotations.push({ type: 'AC32', description: JSON.stringify(r) });

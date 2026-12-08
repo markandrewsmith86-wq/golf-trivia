@@ -666,6 +666,7 @@ function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
           </span>
         </div>
         <Minimap L={L} hidden={copy !== null} mmRef={minimapRef} />
+        <div className="reveal-warm" aria-hidden="true" />
 
         {/* The band between header and sheet: the hole shows through. */}
         <div className="play-band">

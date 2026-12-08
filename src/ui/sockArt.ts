@@ -35,22 +35,18 @@ export function sockPixels(w: Pick<Weather, 'strength' | 'direction'>): SockPixe
   }
   if (w.strength === 'strong') {
     // Straight out: four stripes, tapering from the mouth at the mast.
+    // All the ink first, then the stripes, so no stripe is cut by the next one's outline (post-pass should-fix 8).
     const hs = [5, 5, 4, 3];
-    let x = 4;
-    for (let i = 0; i < 4; i++) {
-      const h = hs[i];
-      const y = 2 + Math.floor((5 - h) / 2);
-      px(x, y - 1, 5, h + 2, 'ink');
-      px(x + 1, y, 3, h, seg(i));
-      x += 3;
-    }
+    const ys = hs.map((h) => 2 + Math.floor((5 - h) / 2));
+    for (let i = 0; i < 4; i++) px(4 + 3 * i, ys[i] - 1, 5, hs[i] + 2, 'ink');
+    for (let i = 0; i < 4; i++) px(5 + 3 * i, ys[i], 3, hs[i], seg(i));
   } else {
-    // Breeze: raised about 45°, a stair of four stripes down and away from the mast.
-    for (let i = 0; i < 4; i++) {
-      const s = 4 - Math.min(i, 2);
-      px(4 + i * 2, 2 + i * 2, s + 1, s + 1, 'ink');
-      px(5 + i * 2, 3 + i * 2, s - 1, s - 1, seg(i));
-    }
+    // Breeze: raised about 45°, a stair of four stripes down and away from the mast. Post-pass (should-fix 8): every
+    // stripe is at least 2 × 2 and all the ink goes down first, so no stripe is cut by the next one's outline and the
+    // stair stays whole at 18 px.
+    const ss = [4, 3, 3, 3];
+    for (let i = 0; i < 4; i++) px(4 + i * 2, 2 + i * 2, ss[i] + 1, ss[i] + 1, 'ink');
+    for (let i = 0; i < 4; i++) px(5 + i * 2, 3 + i * 2, ss[i] - 1, ss[i] - 1, seg(i));
   }
   // Direction chevron at the bottom right: down for a headwind (towards you), up for a tailwind (towards the pin).
   const cx = 14;

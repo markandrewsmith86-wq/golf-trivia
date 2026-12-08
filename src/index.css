@@ -1,6 +1,8 @@
 /* Long Shot: night on the links, the hole is the screen (docs/ART.md). Tokens and contrast: specs/M1.md §9.1.
    M2: the play view is a behind-the-ball perspective canvas (specs/M2.md §3) with DOM overlays. */
 :root {
+  /* The reveal card's pixel frame (one SVG, shared with .reveal-warm). */
+  --reveal-frame: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' shape-rendering='crispEdges'%3E%3Cpath fill='%230A0F0C' d='M2 0h12v16H2zM0 2h16v12H0z'/%3E%3Cpath fill='%233A5546' d='M4 2h8v12H4zM2 4h12v8H2z'/%3E%3Cpath fill='%2321332A' d='M4 4h8v8H4z'/%3E%3C/svg%3E") 6 fill / 6px stretch;
   --night: #0F1713;
   --surface: #18251E;
   --raised: #21332A;
@@ -457,7 +459,7 @@ ul {
 
 .mm-fairway { fill: var(--pine); }
 .mm-rough { fill: var(--rough); }
-.mm-water { fill: var(--water); }
+.mm-water { fill: var(--sky); } /* should-fix 8: the creek line in sky, so it reads on the strip */
 .mm-sand { fill: var(--sand); }
 .mm-green { fill: var(--green); }
 .mm-tick { fill: var(--cream); }
@@ -888,8 +890,21 @@ ul {
   display: grid;
   gap: 2px;
   border: 6px solid transparent;
-  border-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' shape-rendering='crispEdges'%3E%3Cpath fill='%230A0F0C' d='M2 0h12v16H2zM0 2h16v12H0z'/%3E%3Cpath fill='%233A5546' d='M4 2h8v12H4zM2 4h12v8H2z'/%3E%3Cpath fill='%2321332A' d='M4 4h8v8H4z'/%3E%3C/svg%3E") 6 fill / 6px stretch;
+  border-image: var(--reveal-frame);
   filter: drop-shadow(4px 4px 0 rgba(10, 15, 12, 0.85));
+}
+
+/* Post-pass (AC32): an off-screen, empty element with the same frame, mounted with the play screen, so the frame's SVG
+   is fetched and parsed before the first reveal instead of inside the stroke-1 landing frame. */
+.reveal-warm {
+  position: fixed;
+  left: -64px;
+  top: 0;
+  width: 16px;
+  height: 16px;
+  border: 6px solid transparent;
+  border-image: var(--reveal-frame);
+  pointer-events: none;
 }
 
 .reveal-card.size-hero {
@@ -1440,6 +1455,54 @@ ul {
   }
   .start-sheet .tee-off {
     min-height: 52px;
+  }
+}
+
+/* Post-pass (loop-2 critic should-fix 4): on viewports up to 600 px tall (320×568, 375×548, 390×500, 320×500) the
+   hole map must show between the hazard legend and the start sheet, and nothing scrolls. Timer and Tee off share one
+   row (the note runs under both), the weather card runs the full width so its sentence takes fewer lines, and the
+   head's spacing tightens. Text sizes are unchanged. */
+@media (max-height: 600px) {
+  .start-head {
+    padding: 8px 12px 4px;
+    gap: 2px;
+  }
+  .start-head .wordmark-big {
+    line-height: 1;
+  }
+  .weather-card {
+    justify-self: stretch;
+    max-width: none;
+    padding: 4px 10px;
+  }
+  .start-sheet {
+    grid-template-columns: auto 1fr;
+    align-items: stretch;
+    column-gap: 10px;
+    padding: 10px 12px 6px;
+  }
+  .start-sheet .timer-setting {
+    display: contents;
+  }
+  .start-sheet .timer-toggle {
+    grid-row: 1;
+    grid-column: 1;
+  }
+  .start-sheet .tee-off {
+    grid-row: 1;
+    grid-column: 2;
+  }
+  .start-sheet .timer-note {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    justify-self: center;
+  }
+  .start-sheet .how {
+    grid-row: 3;
+    grid-column: 1 / -1;
+  }
+  .hazard-legend {
+    padding: 4px 8px 20px;
   }
 }
 

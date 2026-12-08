@@ -333,12 +333,15 @@ export function minimapShapes(L: ViewLayout): { band: MinimapBand; cls: string; 
   add('fairway', 'mm-fairway', { x: x + 5, y: fw.y, w: 6, h: fw.h });
   const tee = span(436, 444);
   add('tee', 'mm-tee', { x: x + 6, y: tee.y, w: 4, h: Math.max(2, tee.h) });
-  // Heron Creek crossing band B (r 335 → 205), drawn as a short diagonal of 2-px steps.
+  // Heron Creek crossing band B (r 335 → 205), drawn as an unbroken diagonal of 2-px steps (post-pass should-fix 8:
+  // the loop-2 strip drew at most 7 separate steps, which read as specks).
   const c0 = y(335);
   const c1 = y(205);
-  const steps = Math.max(1, Math.round((c1 - c0) / 2));
-  for (let i = 0; i <= Math.min(steps, 6); i++) {
-    const k = i / Math.min(steps, 6);
+  // y grows towards the tee, so c0 (r 335) lies below c1 (r 205): count the steps on the absolute span (the loop-2
+  // strip used the signed span, so it always drew just the two end steps).
+  const steps = Math.max(1, Math.round(Math.abs(c1 - c0) / 2));
+  for (let i = 0; i <= steps; i++) {
+    const k = i / steps;
     add('water', 'mm-water', { x: x + 1 + Math.round(k * 12), y: Math.round(c0 + k * (c1 - c0)), w: 3, h: 2 });
   }
   for (const b of BUNKERS) add('sand', 'mm-sand', { x: x + (b.lat > 0 ? 10 : 3), y: y(b.r) - 1, w: 3, h: 3 });

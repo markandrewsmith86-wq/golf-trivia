@@ -438,6 +438,15 @@ describe('loop-2 critic must-fixes 6 and 8 (minimap, ball in flight)', () => {
       expect(of('rough')[0].rect.h).toBeGreaterThan(20);
       expect(of('fairway')[0].rect.h).toBeGreaterThan(100);
       expect(of('water').length).toBeGreaterThanOrEqual(2);
+      // Post-pass should-fix 8: the creek is one unbroken diagonal, each 2-px step touching the one before.
+      const wtr = of('water').map((s) => s.rect);
+      for (let i = 1; i < wtr.length; i++) {
+        expect(Math.abs(wtr[i].y - wtr[i - 1].y), `${w}×${h} creek step ${i} (y)`).toBeLessThanOrEqual(2);
+        expect(wtr[i].x - (wtr[i - 1].x + wtr[i - 1].w), `${w}×${h} creek step ${i} (x)`).toBeLessThanOrEqual(0);
+      }
+      const wy0 = Math.min(...wtr.map((r) => r.y));
+      const wy1 = Math.max(...wtr.map((r) => r.y + r.h));
+      expect(wy1 - wy0, `${w}×${h} creek length`).toBeGreaterThanOrEqual(Math.abs(minimapY(L, 205) - minimapY(L, 335)));
       expect(of('sand')).toHaveLength(4);
       for (const s of shapes) {
         const r = s.rect;

@@ -21,7 +21,7 @@ import {
   depthQ,
   greenHalf,
   heightPx,
-  project,
+  roundHalfUp,
   type Scene,
   type ViewLayout,
 } from './view';
@@ -50,7 +50,17 @@ export const TOKENS = {
 export type Token = keyof typeof TOKENS;
 
 /** A token's wash shade: the base lightened 8% towards white (M1's watercolour-on-pixels rule). */
+const WASH = new Map<string, string>();
 export function wash(hex: string): string {
+  // Memoised (post-pass, §3.8): the ground rows ask for the same few washes every frame, and building the string each
+  // time was most of the renderer's garbage (and so of the GC pauses that landed in a frame).
+  const hit = WASH.get(hex);
+  if (hit) return hit;
+  const out = washOf(hex);
+  WASH.set(hex, out);
+  return out;
+}
+function washOf(hex: string): string {
   const n = parseInt(hex.slice(1), 16);
   const ch = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => Math.round(c + (255 - c) * 0.08));
   return `#${ch.map((c) => c.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
@@ -58,6 +68,26 @@ export function wash(hex: string): string {
 
 /** Every colour the renderer may use: the tokens and their washes. */
 export const PALETTE: ReadonlySet<string> = new Set(Object.values(TOKENS).flatMap((c) => [c, wash(c)]));
+/** Bunker lie: the sand splash's half widths per art row (widest 2 × 11 + 1 = 23 art px, ≥ 3× the 5-px ball). */
+export const LIE_SAND_HALVES: readonly number[] = [5, 8, 10, 11, 11, 11, 10, 8, 5];
+/** The splash is centred this many art px left of the ball, so the ball tag (to the ball's right) hides less of it. */
+export const LIE_SAND_DX = -3;
+/** Rough lie: grass blades as (dx, height, lean) in art px round the ball's ground point. */
+export const LIE_ROUGH_BLADES: readonly (readonly [number, number, number])[] = [
+  [-11, 3, 0],
+  [-8, 3, -1],
+  [-5, 5, 0],
+  [-3, 3, 1],
+  [3, 4, -1],
+  [6, 5, 1],
+  [9, 3, 0],
+];
+/** Lamp glow rings: (radius fraction, alpha), hoisted so a frame allocates nothing for them. */
+const GLOW_RINGS: readonly (readonly [number, number])[] = [
+  [1, 0.1],
+  [0.66, 0.15],
+  [0.33, 0.2],
+];
 /** The only opacities below 1 it uses: glows, shadows and the trail (§3.1, §3.6). */
 export const GLOW_ALPHAS: readonly number[] = [0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6];
 
@@ -133,7 +163,17 @@ const WORLD = (() => {
   for (let lat = -66; lat <= 66; lat += 13) {
     dunes.push({ r: -40 - Math.round(trnd() * 16), lat: lat + Math.round(trnd() * 6 - 3), w: 9 + trnd() * 6, h: 2.5 + trnd() * 2.5 });
   }
-  return { trees, gorse, lamps, tufts, scrub, dunes };
+  // Post-pass art (critic should-fix 4): mottled patches in the rough, so the dark ground is not one flat dither.
+  // Olive (rough) and dark (pine) blotches either side of the fairway, in world yards, so they recede with depth.
+  const mrnd = mulberry32(29);
+  const mottles: { r: number; lat: number; dr: number; dl: number; k: number }[] = [];
+  for (let r = 470; r >= -30; r -= 9) {
+    for (const side of [-1, 1]) {
+      if (mrnd() < 0.2) continue;
+      mottles.push({ r: r + mrnd() * 6, lat: side * (24 + mrnd() * 34), dr: 2.5 + mrnd() * 3, dl: 4 + mrnd() * 6, k: mrnd() < 0.55 ? 0 : 1 });
+    }
+  }
+  return { trees, gorse, lamps, tufts, scrub, dunes, mottles };
 })();
 
 export interface Renderer {
@@ -151,7 +191,14 @@ export function createRenderer(canvas: CanvasLike, makeCanvas: MakeCanvas): Rend
   const alphas = new Set<number>();
   const S = ART_PX;
 
+  // Post-pass (§3.8 budget): the main canvas skips a fillStyle set that would not change it (each set parses the
+  // colour; a frame makes hundreds). Reset at the start of every draw, since a resize clears the context state.
+  let mainFill: string | CanvasPattern | null = null;
   const fill = (c: Ctx2D, colour: string | CanvasPattern) => {
+    if (c === ctx) {
+      if (colour === mainFill) return;
+      mainFill = colour;
+    }
     if (typeof colour === 'string') colours.add(colour);
     c.fillStyle = colour;
   };
@@ -235,10 +282,20 @@ export function createRenderer(canvas: CanvasLike, makeCanvas: MakeCanvas): Rend
   let cam = 0;
   /** Column px → art px. */
   const ax = (x: number) => Math.floor(x / S);
-  const at = (r: number, lat: number) => {
-    const a = HOLE_YARDS - r - cam;
-    return { a, ...project(L, a, lat) };
+  /**
+   * World (r, lat) → screen, into one shared point (post-pass: no allocation per sprite per frame, less GC in flight).
+   * Same numbers as `project` in view.ts; a caller reads it before the next call.
+   */
+  const pt = { a: 0, x: 0, y: 0, q: 0 };
+  const projectInto = (a: number, lat: number) => {
+    const q = depthQ(a);
+    pt.a = a;
+    pt.q = q;
+    pt.x = roundHalfUp(L.cx + lat * L.K * q);
+    pt.y = roundHalfUp(L.horizonY + (L.ballY - L.horizonY) * q);
+    return pt;
   };
+  const at = (r: number, lat: number) => projectInto(HOLE_YARDS - r - cam, lat);
   const rect = (x: number, y: number, w: number, h: number) => {
     if (w <= 0 || h <= 0) return;
     ctx.fillRect(x, y, w, h);
@@ -249,14 +306,15 @@ export function createRenderer(canvas: CanvasLike, makeCanvas: MakeCanvas): Rend
   let ridgeW = 0;
   /** One ground row (art row `row`): features as fillRect runs. */
   // Loop 2 (perf): one hoisted span helper instead of a closure per ground row (less GC per frame).
-  let spanRow = 0;
-  let spanQ = 0;
+  // The current row and its depth scale, as object fields (a double in a closure `let` is re-boxed on every write).
+  const spanAt = { row: 0, q: 0.5 };
   const span = (lat0: number, lat1: number, colour: string | CanvasPattern) => {
-    const x0 = Math.max(0, Math.floor((L.cx + lat0 * L.K * spanQ) / S));
-    const x1 = Math.min(L.storeW, Math.ceil((L.cx + lat1 * L.K * spanQ) / S));
+    const q = spanAt.q;
+    const x0 = Math.max(0, Math.floor((L.cx + lat0 * L.K * q) / S));
+    const x1 = Math.min(L.storeW, Math.ceil((L.cx + lat1 * L.K * q) / S));
     if (x1 <= x0) return;
     fill(ctx, colour);
-    ctx.fillRect(x0, spanRow, x1 - x0, 1);
+    ctx.fillRect(x0, spanAt.row, x1 - x0, 1);
   };
   const groundRow = (row: number, aMax: number) => {
     const yc = (row + 0.5) * S;
@@ -282,8 +340,19 @@ export function createRenderer(canvas: CanvasLike, makeCanvas: MakeCanvas): Rend
     }
     const q = depthQ(a);
     const r = HOLE_YARDS - (cam + a);
-    spanRow = row;
-    spanQ = q;
+    spanAt.row = row;
+    spanAt.q = q;
+    // Mottles in the rough (drawn first: the fairway, creek, bunkers and green sit on top).
+    // Index loops in the per-row code (post-pass, GC): no iterator objects, ~280 a frame otherwise.
+    const mottles = WORLD.mottles;
+    for (let mi = 0; mi < mottles.length; mi++) {
+      const m = mottles[mi];
+      const dr = (r - m.r) / m.dr;
+      if (dr <= -1 || dr >= 1) continue;
+      const half = m.dl * Math.sqrt(1 - dr * dr);
+      // Solid palette colours, not dither patterns: a pattern fill costs several times a solid one (§3.8 budget).
+      span(m.lat - half, m.lat + half, m.k === 0 ? TOKENS.rough : TOKENS.pine);
+    }
     // Fairway with mowing stripes every 10 yds of r.
     if (r >= 31 && r <= 420) span(-18, 18, Math.floor(r / 10) % 2 === 0 ? TOKENS.pine : wash(TOKENS.pine));
     // Tee box (loop-2 art): a short-mown box with an ink outline and a cream edge all round.
@@ -304,7 +373,8 @@ export function createRenderer(canvas: CanvasLike, makeCanvas: MakeCanvas): Rend
       if (r >= 345 && r <= 351) span(-39, -33, TOKENS.wood);
     }
     // Pot bunkers with an ink lip.
-    for (const b of BUNKERS) {
+    for (let bi = 0; bi < BUNKERS.length; bi++) {
+      const b = BUNKERS[bi];
       const dr = (r - b.r) / 3;
       if (Math.abs(dr) >= 1) continue;
       const half = 5 * Math.sqrt(1 - dr * dr);
@@ -319,20 +389,54 @@ export function createRenderer(canvas: CanvasLike, makeCanvas: MakeCanvas): Rend
   };
 
   // ------------------------------------------------------------ sprites
+  /**
+   * A tree (post-pass art, critic should-fix 4): a rounded, lumpy canopy on a short trunk instead of a block. The
+   * canopy is a stack of up to 6 bands with an elliptical profile, outlined in ink, with a moss light on its upper
+   * left and a pine shade underneath; the trunk is wood. A few rects per band (§3.8 budget).
+   */
+  /** One canopy band's rows and half width (shared state, no per-frame allocation). */
+  const tb = { y0: 0, y1: 0, half: 0, lump: 0 };
+  const treeBand = (i: number, top: number, ch: number, nb: number, w: number) => {
+    tb.y0 = top + Math.floor((i * ch) / nb);
+    tb.y1 = top + Math.floor(((i + 1) * ch) / nb);
+    const v = ((i + 0.5) / nb) * 2 - 1;
+    // A lumpy profile: the top band is narrower and a little off-centre, like two crowns merging.
+    tb.half = Math.max(1, Math.round((w / 2) * Math.sqrt(Math.max(0.15, 1 - v * v * 0.9))));
+    tb.lump = i === 0 && w >= 6 ? 1 : 0;
+  };
   const tree = (t: { r: number; lat: number; h: number }) => {
     const p = at(t.r, t.lat);
-    const hh = Math.max(2, Math.round(heightPx(L, t.h, p.a) / S));
-    const w = Math.max(1, Math.round(heightPx(L, t.h * 0.55, p.a) / S));
+    const hh = Math.max(3, Math.round(heightPx(L, t.h, p.a) / S));
+    const w = Math.max(2, Math.round(heightPx(L, t.h * 0.62, p.a) / S));
     const x = ax(p.x);
     const y = ax(p.y);
+    const trunk = Math.max(1, Math.round(hh * 0.22));
+    const ch = hh - trunk; // canopy height
+    const top = y - hh;
+    // Bands: up to 5 for a near tree, 3 for a small far one (most of the 48 are far; §3.8 budget).
+    const nb = Math.min(ch, w >= 6 ? 5 : 3);
+    // Trunk.
     fill(ctx, TOKENS.ink);
-    rect(x - Math.floor(w / 2) - 1, y - hh - 1, w + 2, hh + 1);
-    fill(ctx, TOKENS.pine);
-    rect(x - Math.floor(w / 2), y - hh, w, hh - 1);
-    fill(ctx, TOKENS.moss);
-    rect(x - Math.floor(w / 2), y - hh, Math.max(1, Math.floor(w / 3)), Math.max(1, Math.floor(hh / 2)));
+    rect(x - 1, y - trunk - 1, 3, trunk + 1);
     fill(ctx, TOKENS.wood);
-    rect(x, y - 1, 1, 1);
+    rect(x, y - trunk, 1, trunk);
+    // Canopy bands: ink first (one px larger all round), then pine, then the moss lights: three fill styles a tree.
+    fill(ctx, TOKENS.ink);
+    for (let i = 0; i < nb; i++) {
+      treeBand(i, top, ch, nb, w);
+      rect(x - tb.half - 1 + tb.lump, tb.y0 - (i === 0 ? 1 : 0), 2 * tb.half + 2 - tb.lump, tb.y1 - tb.y0 + (i === 0 ? 1 : 0) + (i === nb - 1 ? 1 : 0));
+    }
+    fill(ctx, TOKENS.pine);
+    for (let i = 1; i < nb; i++) {
+      treeBand(i, top, ch, nb, w);
+      rect(x - tb.half, tb.y0, 2 * tb.half, tb.y1 - tb.y0);
+    }
+    fill(ctx, TOKENS.moss);
+    for (let i = 0; i < nb - 1 || i === 0; i++) {
+      treeBand(i, top, ch, nb, w);
+      if (i === 0) rect(x - tb.half + tb.lump, tb.y0, 2 * tb.half - tb.lump, tb.y1 - tb.y0);
+      else if (tb.half >= 3) rect(x - tb.half + 1, tb.y0, Math.max(1, Math.floor(tb.half / 2)), Math.max(1, Math.floor((tb.y1 - tb.y0) / 2)));
+    }
   };
   const gorse = (g: { r: number; lat: number }) => {
     const p = at(g.r, g.lat);
@@ -352,26 +456,34 @@ export function createRenderer(canvas: CanvasLike, makeCanvas: MakeCanvas): Rend
    * Grass tufts: a ground-level texture pass drawn before the sorted sprites, batched by colour (one fillStyle per
    * colour), and only in the near field (a −40…90) where they are at least one art pixel tall (§3.8 budget).
    */
-  const tuftRuns: number[][] = [[], [], []];
+  // Post-pass (§3.8, GC): fixed typed arrays with counters, not arrays emptied and regrown every frame.
+  const tuftRuns = [0, 1, 2].map(() => new Int32Array(WORLD.tufts.length * 3));
+  const tuftN = [0, 0, 0];
+  const TUFT_COLOURS = [TOKENS.rough, TOKENS.rough, TOKENS.pine];
   const tuftPass = () => {
-    const runs = tuftRuns;
-    for (const r of runs) r.length = 0;
-    for (const t of WORLD.tufts) {
+    tuftN[0] = tuftN[1] = tuftN[2] = 0;
+    const tufts = WORLD.tufts;
+    for (let ti = 0; ti < tufts.length; ti++) {
+      const t = tufts[ti];
       const a = HOLE_YARDS - t.r - cam;
       if (a < -40 || a > 90) continue;
-      const p = project(L, a, t.lat);
+      const p = projectInto(a, t.lat);
       const h = Math.round(heightPx(L, 1.3 + t.k * 0.35, a) / S);
       if (h < 1) continue;
       const x = ax(p.x);
       if (x < -1 || x > L.storeW) continue;
-      runs[t.k].push(x, ax(p.y), h);
+      const rk = tuftRuns[t.k];
+      const n = tuftN[t.k];
+      rk[n] = x;
+      rk[n + 1] = ax(p.y);
+      rk[n + 2] = h;
+      tuftN[t.k] = n + 3;
     }
-    const colours = [TOKENS.rough, TOKENS.rough, TOKENS.pine];
     for (let k = 0; k < 3; k++) {
-      if (!runs[k].length) continue;
-      fill(ctx, colours[k]);
-      const rk = runs[k];
-      for (let i = 0; i < rk.length; i += 3) {
+      if (!tuftN[k]) continue;
+      fill(ctx, TUFT_COLOURS[k]);
+      const rk = tuftRuns[k];
+      for (let i = 0; i < tuftN[k]; i += 3) {
         const x = rk[i];
         const y = rk[i + 1];
         const h = rk[i + 2];
@@ -431,11 +543,9 @@ export function createRenderer(canvas: CanvasLike, makeCanvas: MakeCanvas): Rend
   };
   const glow = (x: number, y: number, radius: number) => {
     fill(ctx, TOKENS.lamp);
-    for (const [k, o] of [
-      [1, 0.1],
-      [0.66, 0.15],
-      [0.33, 0.2],
-    ] as const) {
+    for (let g = 0; g < GLOW_RINGS.length; g++) {
+      const k = GLOW_RINGS[g][0];
+      const o = GLOW_RINGS[g][1];
       const rr = Math.max(1, Math.round(radius * k));
       alpha(ctx, o);
       rect(x - rr, y - rr, 2 * rr + 1, 2 * rr + 1);
@@ -520,25 +630,44 @@ export function createRenderer(canvas: CanvasLike, makeCanvas: MakeCanvas): Rend
     }
   };
 
+  /**
+   * The patch under a ball at rest (post-pass art, critic should-fix 4). (x, y) is the ball's ground point in art px.
+   * Bunker: a raked sand splash LIE_SAND_W art px wide (≥ 3× the 5-px ball) with an ink lip. Rough: an olive patch
+   * with tall grass blades round the ball. Tee: the cream tee-box edge dots and a wooden peg. Green: a mown strip.
+   */
   const liePatch = (sc: Scene, x: number, y: number) => {
     if (sc.liePatch === 'bunker') {
+      // Rows from y − 3 down (the ball sits in the upper middle); half widths give an ellipse.
+      const halves = LIE_SAND_HALVES;
+      const cx = x + LIE_SAND_DX;
+      const n = halves.length;
       fill(ctx, TOKENS.ink);
-      rect(x - 5, y - 1, 11, 4);
-      rect(x - 4, y - 2, 9, 6);
+      for (let i = 0; i < n; i++) rect(cx - halves[i] - 1, y - 3 + i, 2 * halves[i] + 3, 1);
+      rect(cx - halves[0], y - 4, 2 * halves[0] + 1, 1);
+      rect(cx - halves[n - 1], y - 3 + n, 2 * halves[n - 1] + 1, 1);
       fill(ctx, TOKENS.sand);
-      rect(x - 4, y - 1, 9, 4);
-      rect(x - 3, y - 1, 7, 4);
+      for (let i = 0; i < n; i++) rect(cx - halves[i], y - 3 + i, 2 * halves[i] + 1, 1);
+      // Rake lines and a few darker grains.
       fill(ctx, wash(TOKENS.sand));
-      rect(x - 3, y + 1, 1, 1);
-      rect(x + 3, y, 1, 1);
+      rect(cx - 9, y + 1, 5, 1);
+      rect(cx + 5, y + 1, 5, 1);
+      rect(cx - 7, y + 3, 15, 1);
+      fill(ctx, TOKENS.rough);
+      rect(cx - 8, y - 1, 1, 1);
+      rect(cx + 7, y + 4, 1, 1);
     } else if (sc.liePatch === 'rough') {
-      for (const dx of [-4, 0, 4]) {
+      // An olive patch, dithered, wider than the ball by far.
+      fill(ctx, dither(TOKENS.rough));
+      rect(x - 9, y - 1, 19, 6);
+      rect(x - 12, y, 25, 4);
+      // Tall blades: pine stems with moss tips, leaning, some in front of the ball's foot.
+      for (const [dx, h, lean] of LIE_ROUGH_BLADES) {
         fill(ctx, TOKENS.ink);
-        rect(x + dx - 1, y - 2, 3, 4);
-        fill(ctx, TOKENS.rough);
-        rect(x + dx, y - 1, 1, 3);
-        fill(ctx, TOKENS.lamp);
-        rect(x + dx, y - 2, 1, 1);
+        rect(x + dx - 1, y - h, 3, h + 1);
+        fill(ctx, TOKENS.pine);
+        rect(x + dx, y - h + 1, 1, h);
+        fill(ctx, TOKENS.moss);
+        rect(x + dx + lean, y - h, 1, 1);
       }
     } else if (sc.liePatch === 'green') {
       fill(ctx, TOKENS.green);
@@ -547,6 +676,8 @@ export function createRenderer(canvas: CanvasLike, makeCanvas: MakeCanvas): Rend
       fill(ctx, TOKENS.cream);
       rect(x - 3, y + 2, 1, 1);
       rect(x + 3, y + 2, 1, 1);
+      fill(ctx, TOKENS.wood);
+      rect(x, y + 1, 1, 2);
     }
   };
 
@@ -564,6 +695,7 @@ export function createRenderer(canvas: CanvasLike, makeCanvas: MakeCanvas): Rend
 
   function draw(sc: Scene, layout: ViewLayout) {
     L = layout;
+    mainFill = null;
     cam = sc.cameraYds;
     ctx!.imageSmoothingEnabled = false;
     if (canvas.width !== L.storeW || canvas.height !== L.storeH) {

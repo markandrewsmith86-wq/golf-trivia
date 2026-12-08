@@ -153,10 +153,32 @@ export function PerspectiveView(props: ViewProps) {
     const warm = createRenderer(make(p.L.storeW, p.L.storeH), make);
     if (!warm) return;
     const base = { L: p.L, weather: p.weather, motionOn: true, lie: 'fairway' as Lie, holed: false, pickedUp: false, endShot: null, reveal: null, trace: null, now: 0 };
-    for (const t of [0, 200, 600, 1100, 1400]) {
-      warm.draw(sceneAt({ ...base, phase: 'flying', remaining: 209, flight: { kind: 'shot', from: 440, to: 209, moved: 231, t } }), p.L);
+    // Post-pass: the whole hole, not only the first drive, so a later stroke's first frames near the creek, the
+    // bunkers and the green are not the first time those code paths run (stroke 2 was the slow one), and every lie.
+    const legs: [number, number][] = [
+      [440, 209],
+      [209, 120],
+      [120, 30],
+    ];
+    const jobs: (() => void)[] = [];
+    for (const [from, to] of legs) {
+      jobs.push(() => {
+        for (const t of [0, 200, 600, 1100, 1400]) {
+          warm.draw(sceneAt({ ...base, phase: 'flying', remaining: to, flight: { kind: 'shot', from, to, moved: from - to, t } }), p.L);
+        }
+      });
     }
-    warm.draw(sceneAt({ ...base, phase: 'landed', remaining: 209, flight: null }), p.L);
+    jobs.push(() => {
+      for (const t of [0, 400, 900]) warm.draw(sceneAt({ ...base, phase: 'flying', remaining: 0, flight: { kind: 'putt', from: 12, to: 0, moved: 12, t } }), p.L);
+    });
+    jobs.push(() => {
+      for (const [lie, remaining] of [['fairway', 209], ['rough', 300], ['bunker', 160], ['green', 12], ['tee', 440]] as [Lie, number][]) {
+        warm.draw(sceneAt({ ...base, phase: 'landed', remaining, lie, flight: null }), p.L);
+      }
+    });
+    // All at once, in this one task right after Tee off's first paint (about 20 offscreen draws). Chunking it across
+    // timers was tried and dropped: a late chunk could land in a fast first flight.
+    for (const job of jobs) job();
   }, []);
 
   /**
@@ -223,9 +245,13 @@ export function PerspectiveView(props: ViewProps) {
     });
     lastScene.current = scene;
 
-    // Canvas: only when the drawn scene changed.
-    const key = JSON.stringify([scene.cameraYds, scene.ball, scene.trail, scene.signs.map((s) => [s.a, s.postDrawn]), scene.flag, scene.liePatch, scene.wind, drawnFx(scene.fx, scene.wind.streaks), scene.state, p.L.W, p.L.H]);
-    if (key !== lastKey.current) {
+    // Canvas: only when the drawn scene changed. In flight every frame moves the ball, so the key (a string built
+    // every frame, garbage for the GC) is skipped and the frame is drawn (post-pass, §3.8 budget).
+    const key =
+      scene.state === 'flying'
+        ? ''
+        : JSON.stringify([scene.cameraYds, scene.ball, scene.trail, scene.signs.map((s) => [s.a, s.postDrawn]), scene.flag, scene.liePatch, scene.wind, drawnFx(scene.fx, scene.wind.streaks), scene.state, p.L.W, p.L.H]);
+    if (key === '' || key !== lastKey.current) {
       lastKey.current = key;
       const canvas = canvasRef.current;
       if (canvas && !rendererRef.current && !NO_CANVAS) {

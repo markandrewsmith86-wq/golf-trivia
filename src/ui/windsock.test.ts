@@ -65,4 +65,17 @@ describe('windsock (§2.8, loop-2 must-fix 4)', () => {
     }
     expect(sockPixels({ strength: 'calm', direction: null }).some((p) => p.fill === 'chevron')).toBe(false);
   });
+
+  it('post-pass should-fix 8: every sock stripe is at least 2 × 2 grid px and is not cut by an outline drawn after it', () => {
+    for (const w of Object.values(WEATHERS)) {
+      const px = sockPixels(w);
+      for (const p of sock(px)) {
+        expect(p.w >= 2 && p.h >= 2, `${w.id} stripe ${JSON.stringify(p)}`).toBe(true);
+        const later = px.slice(px.indexOf(p) + 1).filter((q) => q.fill === 'ink');
+        const cut = later.some((q) => q.x < p.x + p.w && p.x < q.x + q.w && q.y < p.y + p.h && p.y < q.y + q.h);
+        expect(cut, `${w.id} stripe ${JSON.stringify(p)} cut by a later outline`).toBe(false);
+      }
+    }
+  });
 });
+
