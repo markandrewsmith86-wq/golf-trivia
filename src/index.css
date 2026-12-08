@@ -1375,3 +1375,29 @@ ul {
     transition: none !important;
   }
 }
+
+/* M2 C1 / AC33: on short viewports the start screen fits without scrolling, weather card included.
+   Spacing and the decorative preview give way; every M2 text size stays as specced. */
+@media (max-height: 719px) {
+  .start-head {
+    padding: 12px 16px 6px;
+    gap: 4px;
+  }
+  .start-head .wordmark-big {
+    font-size: 40px;
+  }
+  .pitch {
+    font-size: 15px;
+    line-height: 1.3;
+  }
+  .start-preview {
+    min-height: 24px;
+  }
+  .start-sheet {
+    padding: 12px 16px 10px;
+    gap: 6px;
+  }
+  .start-sheet .tee-off {
+    min-height: 52px;
+  }
+}
