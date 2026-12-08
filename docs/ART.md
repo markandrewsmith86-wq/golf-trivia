@@ -141,3 +141,15 @@ Top-down, tee at the bottom, green and flag at the top. 1 SVG unit = 1 CSS px. T
 
 ## 9. Not in M1
 Canvas renderer, camera follow and zoom (M2); short-viewport layouts below about 628 px tall (M2; the critic's loop-3 fix 1); a day theme; course-specific art for other courses (M4); the share card (M5).
+
+## 10. M2: the perspective view
+
+From M2 the play screen is a behind-the-ball view, not the top-down map (owner-directed, 2026-12-08). The night palette, chunky pixels, ink outlines, lamp glows, wooden signs, the ball's halo and tag, and "text only on opaque plates" all carry over. The rules that change are in `specs/M2.md` §3:
+- one art pixel = 3 CSS px; the canvas draws no text;
+- the sky has 3 stepped night bands with seeded stars, and dunes and a strip of sea sit at the horizon;
+- mowing stripes every 10 yds give the roll towards the viewer;
+- gorse, a diagonal Heron Creek, pot bunkers and a lamp-lit green, all fictional;
+- the pin's pennant always flies left and shows the wind's strength;
+- a windsock icon and wind streaks show the day's weather.
+
+The top-down map lives on as the start-screen preview with the hazard legend, and as a slim mini-map strip during play.

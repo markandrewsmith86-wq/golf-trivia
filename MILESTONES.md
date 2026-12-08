@@ -5,7 +5,7 @@ Each milestone runs the gauntlet loop: game-designer → engineer → playtester
 | # | Milestone | Status |
 |---|-----------|--------|
 | M1 | Core loop (local, no backend) | **Approved by owner 2026-12-08** |
-| M2 | Hole art and ball flight | Not started |
+| M2 | Perspective view, weather, anti-cheat | **Spec v1 (loop 1)** |
 | M3 | Question modes and answer matching | Not started |
 | M4 | Daily round and live rarity | Not started |
 | M5 | Scorecard, share card, monetisation stub, consent | Not started |
@@ -14,8 +14,8 @@ Each milestone runs the gauntlet loop: game-designer → engineer → playtester
 One hard-coded hole, clubs, rarity tiers from seeded fake answer counts, hazards, putting, score vs par. From loop 2 (owner-directed): night art direction, start and result screens, and an SVG/DOM shot animation with reduced-motion skip (canvas renderer and camera zoom stay in M2).
 **Exit:** Vitest covers every scoring rule; a Playwright script completes the hole three ways (birdie, par, bogey via bunker).
 
-## M2 Hole art and ball flight
-Canvas pixel-art hole renderer, ball arc with trail and shadow, yardage counter, camera follows and zooms to the lie.
+## M2 Perspective view, weather, anti-cheat
+(Owner-directed scope, 2026-12-08.) A behind-the-ball pseudo-3D canvas view of the hole in night pixel art: the ball arcs away with a trail and shadow, a yardage counter ticks, the ground rolls towards the viewer as the camera follows, and it settles at the new lie looking at the pin. Designed daily weather (a fixture in M2): wind changes shot distance and hits common answers hardest, with no unwinnable hole. Anti-cheat: the next question is never in the DOM while the ball flies or the reveal shows. Plus the M1 carry-overs (short viewports and others). Spec: specs/M2.md.
 **Exit:** screenshots at start, mid-flight and landing; 60fps on a mid-range phone profile in Playwright; reduced-motion setting skips the animation.
 
 ## M3 Question modes and answer matching
@@ -44,3 +44,4 @@ Emoji share card with no spoilers (an untimed round is marked as untimed on the 
 - M1 loop 5 (last allowed loop) · designer: spec v4.1 (92 criteria): text by insertText/paste/Android keydown dismisses the reveal and lands in the input; the reveal countdown pauses in a hidden or blurred window (question clock unchanged); 300 ms guard and no repeat-key actions; untimed reveals never auto-dismiss; tap pins a reveal; `last-shot` line keeps share % and fact; cleanups (counts, AC75, ≤ 204 px sheet, timeouts in the tally, bunkers off the tag lane, untimed rounds not ranked).
 - M1 loop 5 · engineer: v4.1 implemented (text-event and Android dismiss, hidden/blur pause, 300 ms guard and `data-armed`, no repeat-key actions, untimed reveals never auto-dismiss, pin, `last-shot`, tally with timeouts, `result-unranked`, bunkers moved off the tag lane with `bunkerRects`); 133 unit tests green; the critic's three loop-4 probes reproduced and fixed (53/53 scratch checks, not in e2e/). The loop-4 e2e harness must wait for `data-armed` (playtester).
 - M1 loop 5 · designer: spec v4.1 (92 criteria) · engineer: 133 unit tests · playtester: **92/92 PASS**, 193 e2e · critic: **PASS** (spec 4, code 4, a11y 4, art 4, hard limits 5, fun 4). Post-pass fix from the critic: Play again guarded for 300 ms so a double press on the final putt can't wipe the result (unit test added; full e2e re-run 193/193). Carry-overs for M2: window refocus dismisses a paused/pinned reveal; guard-window keypress then instant tab switch; screen readers not told the new prompt; touch wording for "Press Enter"; reveal half-covers the 300 sign; short viewports.
+- M2 loop 1 · designer: specs/M2.md v1 (57 criteria): perspective canvas view (depth-scaled ground projection, DOM text, mini-map strip, compact layout below 720 px tall or 360 px wide), weather fixture with five days and a factor table proved fair by exhaustive search, a per-frame anti-cheat check, the M1 carry-overs. Five owner questions open (wind strength vs pickup, tailwind, default weather, units, holed-on-9 edge).
