@@ -12,6 +12,27 @@ export const REVEAL_MS = 6000;
 export const REVEAL_MIN_RESUME_MS = 2000;
 /** (v4.1) For the first 300 ms of a reveal every dismiss trigger is ignored (`data-armed="false"`, §7.5 Guard). */
 export const REVEAL_GUARD_MS = 300;
+/**
+ * (M2 loop 2, critic must-fix 1) Play again ignores every activation for this long after the result appears, so
+ * mashing Enter through the final shot can never wipe the scorecard.
+ */
+export const PLAY_AGAIN_GUARD_MS = 1000;
+
+/**
+ * Whether an activation of Play again counts (M2 loop 2, critic must-fix 1). Pure.
+ * - Nothing counts until PLAY_AGAIN_GUARD_MS after the result appeared.
+ * - A keyboard activation (Enter or Space on the button, `keyboard: true`) counts only if its key went down fresh
+ *   (not an auto-repeat) at or after the arm time, i.e. the key was released and pressed again once the result was
+ *   up and armed. A key held or mashed from the final shot never restarts the round.
+ * - A pointer activation needs only the time.
+ */
+export function playAgainAllows(o: { resultAt: number; now: number; keyboard: boolean; freshKeyDownAt: number | null }): boolean {
+  const armAt = o.resultAt + PLAY_AGAIN_GUARD_MS;
+  if (o.now < armAt) return false;
+  if (!o.keyboard) return true;
+  return o.freshKeyDownAt !== null && o.freshKeyDownAt >= armAt;
+}
+
 /** With motion on, the reveal fades out over its last 150 ms (§7.5). */
 export const REVEAL_FADE_OUT_MS = 150;
 /**

@@ -104,6 +104,8 @@ export const QUESTION_LIMIT_MS = 20_000;
 export const REVEAL_MS = 6_000;
 /** §7.5 v4.1: for the first 300 ms of a reveal every dismiss trigger is ignored (`data-armed="false"`). */
 export const REVEAL_GUARD_MS = 300;
+/** M2 loop 2 (critic must-fix 1): Play again ignores activations for 1000 ms after the result appears. */
+export const PLAY_AGAIN_GUARD_MS = 1000;
 export const QUESTION_READY = 'Next question in a moment. Press Enter to start now.';
 
 /** §7.5 reveal model. Absent fields must be absent from the DOM. */
@@ -543,8 +545,8 @@ export async function expectState(page: Page, m: Model) {
     await expect(tid(page, 'play-again')).toBeVisible();
     await expect(tid(page, 'play-again')).toHaveText('Play again');
     await expect(tid(page, 'play-again')).toBeFocused();
-    // Post-M1 fix: Play again is guarded for REVEAL_GUARD_MS after the result appears.
-    if (CLOCKED.has(page) && (await tid(page, 'play-again').getAttribute('data-armed')) === 'false') await page.clock.runFor(REVEAL_GUARD_MS);
+    // Post-M1 fix (M2 loop 2: 1000 ms): Play again is guarded for PLAY_AGAIN_GUARD_MS after the result appears.
+    if (CLOCKED.has(page) && (await tid(page, 'play-again').getAttribute('data-armed')) === 'false') await page.clock.runFor(PLAY_AGAIN_GUARD_MS);
     await expect(tid(page, 'play-again')).toHaveAttribute('data-armed', 'true');
   } else {
     await expect(tid(page, 'hole-result')).toHaveCount(0);

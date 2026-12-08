@@ -2,13 +2,12 @@
  * Designed daily weather (specs/M2.md §2). Pure data and pure helpers.
  *
  * THE ONE PLACE the wind's effect on distance is decided: `WIND_PCT` below. The fixture
- * (`fixtures/m2-weather.json`) only lists which weathers exist, their display mph and the default;
+ * (`fixtures/m2-weather.json`) only lists which weathers exist, their authoring mph (never shown) and the default;
  * it can never change a distance. Owner questions on wind severity, tailwinds and the default
  * weather are open (spec §12): a change to the numbers is a change to this table only, and the
  * Vitest fairness checks (AC5–AC11, AC15) re-derive every guarantee from it.
  */
 import fixtureJson from './fixtures/m2-weather.json';
-import { TIERS, TIER_NAME } from './tiers';
 import type { TierId } from './types';
 
 export type WindStrength = 'calm' | 'breeze' | 'strong';
@@ -19,7 +18,7 @@ export interface Weather {
   strength: WindStrength;
   /** Null exactly when strength is 'calm'. */
   direction: WindDirection | null;
-  /** Display only: calm 0–6, breeze 7–17, strong 18–30. Never used for distance. */
+  /** Authoring data only (calm 0–6, breeze 7–17, strong 18–30): never rendered (owner rule §12.1), never used for distance. */
   mph: number;
 }
 
@@ -82,32 +81,32 @@ export function selectWeather(search: string): Weather {
   return DEFAULT_WEATHER;
 }
 
-// ---------------------------------------------------------------- copy (§2.8)
+// ---------------------------------------------------------------- copy (§2.8, owner rule §12.1)
 
 /**
- * `weather-title`: `Calm`, or `{Light|Strong} {headwind|tailwind}`. Owner rule (M2 §12): words only, never a
- * numeric speed or unit, on the card, the plate and the screen-reader text. The fixture's mph stays as data only.
+ * `weather-title`, in the owner's words (M2 §12.1 item 4, loop-2 critic must-fix 3): `Calm`, `Breeze`,
+ * `Strong headwind`, `Breeze behind`, `Strong tailwind`. Words only: never a speed, unit or percentage, on the
+ * card, the plate or the screen-reader text. The fixture's mph stays as authoring data and is never rendered.
  */
-export function weatherTitle(w: Weather): string {
+export function weatherTitle(w: Pick<Weather, 'strength' | 'direction'>): string {
   if (w.strength === 'calm' || !w.direction) return 'Calm';
-  return `${w.strength === 'breeze' ? 'Light' : 'Strong'} ${w.direction}wind`;
+  if (w.strength === 'breeze') return w.direction === 'head' ? 'Breeze' : 'Breeze behind';
+  return w.direction === 'head' ? 'Strong headwind' : 'Strong tailwind';
 }
 
-/** `weather-effect`: the percentages come from WIND_PCT, never typed by hand. */
-export function weatherEffect(w: Weather): string {
+/**
+ * `weather-effect`: one sentence in words per direction (loop-2 critic must-fix 2). No numbers: the effect a
+ * player sees in yards is the per-shot "headwind cost N yds" in the shot result and the reveal.
+ */
+export function weatherEffect(w: Pick<Weather, 'strength' | 'direction'>): string {
   if (w.strength === 'calm' || !w.direction) return 'No wind today. Every shot flies its full distance.';
-  const head = w.direction === 'head';
-  const parts = TIERS.map((t, i) => {
-    const d = Math.abs(windPct(w, t) - 100);
-    const name = TIER_NAME[t];
-    return i === 0 ? `${name} ${head ? 'loses' : 'gains'} ${d}%` : `${name} ${d}%`;
-  });
-  const lead = head ? 'Into the wind, common answers lose the most.' : 'With the wind behind you, rare answers gain the most.';
-  return `${lead} ${parts.join(', ')}.`;
+  return w.direction === 'head'
+    ? 'Into the wind, common answers lose the most and rare answers punch through.'
+    : 'With the wind behind you, rare answers gain the most.';
 }
 
-/** The play plate's screen-reader text (§2.8). */
-export function weatherPlateText(w: Weather): string {
+/** The play plate's screen-reader text (§2.8): `Weather: {title, lower case after the first word}. {effect}`. */
+export function weatherPlateText(w: Pick<Weather, 'strength' | 'direction'>): string {
   let effect = 'No effect on distance.';
   if (w.direction === 'head') effect = 'Common answers lose the most distance.';
   if (w.direction === 'tail') effect = 'Rare answers gain the most distance.';

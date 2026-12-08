@@ -7,7 +7,7 @@
  * loop runs while something moves: flights, effects, the end-of-hole shot, and motion-on idle effects at
  * ≤ 15 fps. With motion off the canvas is redrawn only on a state change.
  */
-import { memo, useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 import type { AnimKind } from '../game/anim';
 import { isMissKind } from '../game/anim';
 import type { Weather } from '../game/weather';
@@ -19,7 +19,7 @@ import {
   SIGN_LABEL,
   SIGN_YARDS,
   minimapRect,
-  minimapY,
+  minimapShapes,
   sceneAt,
   type Lie,
   type Rect,
@@ -122,6 +122,27 @@ export function PerspectiveView(props: ViewProps) {
     };
   }, []);
 
+  // §3.8 (loop 2): warm the flight code paths once, right after the play screen's first paint (Tee off), by drawing a
+  // few frames of a made-up drive into an offscreen canvas. The first real flight then runs warm (it was the cold
+  // first flight that dropped frames under the ×4 throttle). Nothing visible changes and the perf log is not touched.
+  useEffect(() => {
+    if (NO_CANVAS) return;
+    const p = propsRef.current;
+    const make = (w: number, h: number) => {
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      return c as unknown as CanvasLike;
+    };
+    const warm = createRenderer(make(p.L.storeW, p.L.storeH), make);
+    if (!warm) return;
+    const base = { L: p.L, weather: p.weather, motionOn: true, lie: 'fairway' as Lie, holed: false, pickedUp: false, endShot: null, reveal: null, trace: null, now: 0 };
+    for (const t of [0, 200, 600, 1100, 1400]) {
+      warm.draw(sceneAt({ ...base, phase: 'flying', remaining: 209, flight: { kind: 'shot', from: 440, to: 209, moved: 231, t } }), p.L);
+    }
+    warm.draw(sceneAt({ ...base, phase: 'landed', remaining: 209, flight: null }), p.L);
+  }, []);
+
   /** Compute the scene at `t` and paint it (canvas if changed, overlays always). */
   const paint = (t: number) => {
     const p = propsRef.current;
@@ -220,16 +241,20 @@ export function PerspectiveView(props: ViewProps) {
       if (counter.textContent !== text) counter.textContent = text;
       counter.style.visibility = text ? '' : 'hidden';
     }
-    const mm = p.minimapRef.current;
+    // The minimap is a later sibling: on the first render its ref is not attached yet when this layout effect runs,
+    // so fall back to its DOM node (loop-2 critic must-fix 6b: with motion off the dot was never placed).
+    const mm = p.minimapRef.current ?? document.querySelector<HTMLDivElement>('[data-testid="minimap"]');
     if (mm) {
       const top = minimapRect(p.L).y;
+      // The dot's CSS puts its centre at the strip's top edge; this moves it to the ball's minimap y exactly.
       const dot = mm.querySelector<HTMLElement>('[data-mm="dot"]');
       if (dot) dot.style.transform = `translate(0, ${px(scene.minimap.ballY - top)})`;
+      // The svg's group is in column coordinates (minimapShapes), so the trace uses the scene's y directly.
       const trace = mm.querySelector<SVGLineElement>('[data-mm="trace"]');
       if (trace) {
         if (scene.minimap.trace) {
-          trace.setAttribute('y1', String(scene.minimap.trace.fromY - top));
-          trace.setAttribute('y2', String(scene.minimap.trace.toY - top));
+          trace.setAttribute('y1', String(scene.minimap.trace.fromY));
+          trace.setAttribute('y2', String(scene.minimap.trace.toY));
           trace.style.display = '';
         } else {
           trace.style.display = 'none';
@@ -337,10 +362,8 @@ export function PerspectiveView(props: ViewProps) {
 /** The mini-map strip (§3.9): decorative, aria-hidden; the dot and trace are moved by `paint`. */
 export const Minimap = memo(function Minimap({ L, hidden, mmRef }: { L: ViewLayout; hidden: boolean; mmRef: RefObject<HTMLDivElement | null> }) {
   const m = minimapRect(L);
-  const y = (r: number) => minimapY(L, r) - m.y;
-  const band = (r0: number, r1: number, cls: string, key: string): ReactNode => (
-    <rect key={key} className={cls} x={4} y={y(r1)} width={12} height={Math.max(1, y(r0) - y(r1))} />
-  );
+  // Inner coordinates: the svg sits inside the 2 px border, so a minimap y maps to (y − m.y − 2).
+  const shapes = minimapShapes(L);
   return (
     <div
       ref={mmRef}
@@ -350,18 +373,11 @@ export const Minimap = memo(function Minimap({ L, hidden, mmRef }: { L: ViewLayo
       style={{ left: m.x, top: m.y, width: m.w, height: m.h, visibility: hidden ? 'hidden' : 'visible' }}
     >
       <svg width={m.w - 4} height={m.h - 4} viewBox={`0 0 ${m.w - 4} ${m.h - 4}`} shapeRendering="crispEdges" focusable="false">
-        <g transform="translate(-2 -2)">
-          {band(31, 440, 'mm-fairway', 'fw')}
-          {band(341, 440, 'mm-rough', 'ro')}
-          <rect className="mm-water" x={2} y={y(272)} width={16} height={2} />
-          {[172, 150, 45, 38].map((r, i) => (
-            <rect key={r} className="mm-sand" x={i % 2 ? 4 : 13} y={y(r) - 1} width={3} height={3} />
+        <g transform={`translate(${-m.x - 2} ${-m.y - 2})`}>
+          {shapes.map((sh, i) => (
+            <rect key={i} className={sh.cls} data-mm-band={sh.band} x={sh.rect.x} y={sh.rect.y} width={sh.rect.w} height={sh.rect.h} />
           ))}
-          {band(0, 30, 'mm-green', 'gr')}
-          {[300, 200, 100].map((r) => (
-            <rect key={r} className="mm-tick" x={2} y={y(r)} width={4} height={1} />
-          ))}
-          <line data-mm="trace" className="mm-trace" x1={10} x2={10} y1={0} y2={0} />
+          <line data-mm="trace" className="mm-trace" x1={m.x + 10} x2={m.x + 10} y1={0} y2={0} />
         </g>
       </svg>
       <span data-mm="dot" className="mm-dot" />

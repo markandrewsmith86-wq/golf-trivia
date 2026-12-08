@@ -12,34 +12,21 @@ export { scene, type Scene };
 export const WEATHER_IDS = ['calm', 'breeze-head', 'strong-head', 'breeze-tail', 'strong-tail'] as const;
 export type WeatherId = (typeof WEATHER_IDS)[number];
 
-/** §2.8 table, verbatim. */
+/**
+ * §2.8 copy with the owner's §12.1 rule (words only) and the loop-2 critic's must-fixes 2–3: the owner's titles,
+ * one words-only effect sentence per direction, no digit, %, mph or km/h anywhere.
+ */
+const HEAD_EFFECT = 'Into the wind, common answers lose the most and rare answers punch through.';
+const TAIL_EFFECT = 'With the wind behind you, rare answers gain the most.';
 export const WEATHER_COPY: Record<WeatherId, { title: string; effect: string; sr: string }> = {
-  calm: {
-    title: 'Calm',
-    effect: 'No wind today. Every shot flies its full distance.',
-    sr: 'Weather: calm. No effect on distance.',
-  },
-  'breeze-head': {
-    title: 'Light headwind',
-    effect: 'Into the wind, common answers lose the most. Legendary loses 1%, Rare 2%, Uncommon 4%, Common 6%, Popular 9%.',
-    sr: 'Weather: light headwind. Common answers lose the most distance.',
-  },
-  'strong-head': {
-    title: 'Strong headwind',
-    effect: 'Into the wind, common answers lose the most. Legendary loses 2%, Rare 3%, Uncommon 6%, Common 10%, Popular 18%.',
-    sr: 'Weather: strong headwind. Common answers lose the most distance.',
-  },
-  'breeze-tail': {
-    title: 'Light tailwind',
-    effect: 'With the wind behind you, rare answers gain the most. Legendary gains 5%, Rare 4%, Uncommon 3%, Common 2%, Popular 1%.',
-    sr: 'Weather: light tailwind. Rare answers gain the most distance.',
-  },
-  'strong-tail': {
-    title: 'Strong tailwind',
-    effect: 'With the wind behind you, rare answers gain the most. Legendary gains 10%, Rare 8%, Uncommon 6%, Common 4%, Popular 3%.',
-    sr: 'Weather: strong tailwind. Rare answers gain the most distance.',
-  },
+  calm: { title: 'Calm', effect: 'No wind today. Every shot flies its full distance.', sr: 'Weather: calm. No effect on distance.' },
+  'breeze-head': { title: 'Breeze', effect: HEAD_EFFECT, sr: 'Weather: breeze. Common answers lose the most distance.' },
+  'strong-head': { title: 'Strong headwind', effect: HEAD_EFFECT, sr: 'Weather: strong headwind. Common answers lose the most distance.' },
+  'breeze-tail': { title: 'Breeze behind', effect: TAIL_EFFECT, sr: 'Weather: breeze behind. Rare answers gain the most distance.' },
+  'strong-tail': { title: 'Strong tailwind', effect: TAIL_EFFECT, sr: 'Weather: strong tailwind. Rare answers gain the most distance.' },
 };
+/** Words only (owner rule): no digit, percent sign, mph or km/h. */
+export const NO_NUMBERS = /\d|%|mph|km\/?h/i;
 export const WIND_SENTENCE = 'Wind changes how far shots fly: into the wind, common answers lose the most and rare answers punch through.';
 
 /** §3.2 layout table (bandTop, bandBottom, horizonY, ballY, revealMax, store). */
@@ -155,7 +142,22 @@ export async function playSteps(page: Page, steps: Step[], after?: (i: number) =
   }
 }
 
+/**
+ * Review screenshot (AC56). Loop-2 critic should-fix 7: never mid-fade. With motion on the reveal fades in over
+ * 200 ms (a CSS animation, real time, not page.clock), so wait until the panel's own animations have finished.
+ */
 export async function m2shot(page: Page, name: string) {
+  await page
+    .waitForFunction(
+      () => {
+        const card = document.querySelector('[data-testid="reveal-card"]');
+        return !card || card.getAnimations().every((a) => a.playState === 'finished' || a.effect?.getTiming().iterations === Infinity);
+      },
+      undefined,
+      { timeout: 2000 },
+    )
+    .catch(() => undefined);
+  if (await page.locator('[data-testid="reveal-card"].fade-in').count()) await page.waitForTimeout(250);
   await page.screenshot({ path: resolve(M2_SHOTS_DIR, `${name}.png`) });
 }
 

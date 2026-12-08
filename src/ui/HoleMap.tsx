@@ -4,7 +4,7 @@
  */
 import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { BALL_PIXELS, PAL, buildScenery, lampPost, type Px } from './art';
-import { mapLayout, yAt, type Band, type MapLayout } from './layout';
+import { LABEL_SPOTS, mapLayout, yAt, type MapLayout } from './layout';
 
 const rects = (px: Px[], keyPrefix: string) =>
   px.map((p, i) => (
@@ -142,27 +142,15 @@ function Flag({ id, L, lit, testIds }: { id: string; L: MapLayout; lit: boolean;
 }
 
 /**
- * The four hazard plates over the map, in the left lane (§7.3, §9.4). A sibling of `hole-progress`.
- * `hidden` lists the plates a reveal panel would cut through; they step out of sight while it is up.
+ * The start screen's hazard legend (M2 §3.9): the four M1 hazard plates as a real list. Loop-2 critic must-fix 5:
+ * the plates used to sit on the map at their bands' positions, where the start sheet covered most of them on
+ * phones; they now sit together in a wrapping row at the top of the preview, always fully above the sheet.
  */
-export function HazardLegend({ L, hidden = [] }: { L: MapLayout; hidden?: readonly Band[] }) {
+export function HazardLegend() {
   return (
     <ul className="hazard-legend" data-testid="hazard-legend" aria-label="Hazards">
-      {L.labels.map((l) => (
-        <li
-          key={l.band}
-          className="hazard-label"
-          data-testid="hazard-label"
-          data-band={l.band}
-          style={{
-            left: l.rect.x,
-            top: l.rect.y,
-            width: l.rect.w,
-            height: l.rect.h,
-            // Hidden while a reveal panel would cut through it (§7.5).
-            visibility: hidden.includes(l.band) ? 'hidden' : undefined,
-          }}
-        >
+      {LABEL_SPOTS.map((l) => (
+        <li key={l.band} className="hazard-label" data-testid="hazard-label" data-band={l.band}>
           <span className="hl-name">{l.name}</span> <span className="hl-range">{l.range}</span>
         </li>
       ))}
@@ -212,9 +200,7 @@ export function HolePreview() {
           {rects(BALL_PIXELS, 'pb')}
         </g>
       </svg>
-      <div className="preview-legend" style={{ transform: `translateY(${-top}px)` }}>
-        <HazardLegend L={L} />
-      </div>
+      <HazardLegend />
     </div>
   );
 }

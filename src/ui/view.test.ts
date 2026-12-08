@@ -8,6 +8,10 @@ import { weatherById, type Weather } from '../game/weather';
 import { GLOW_ALPHAS, PALETTE, TOKENS, createRenderer, wash, type CanvasLike, type Ctx2D } from './renderer';
 import {
   BALL_R,
+  BALL_MIN_R,
+  COUNTER_FLAG_GAP,
+  minimapShapes,
+  minimapY,
   HALO_PERIOD_MS,
   IDLE_FRAME_MS,
   TWINKLE_MS,
@@ -161,6 +165,9 @@ describe('B. motion helpers (§3.6)', () => {
             if (Math.abs(sc.ball.x - (L.x0 + L.cx)) > 0.5) fail(`${at}: ball x ${sc.ball.x}`);
             const c = sc.counter!.rect;
             if (c.y < L.bandTop || c.y + c.h > L.bandBottom) fail(`${at}: counter ${JSON.stringify(c)}`);
+            // Loop-2 critic must-fix 8: the ball is never under 3 CSS px, and the counter never on the flag.
+            if (sc.ball.r < BALL_MIN_R) fail(`${at}: ball r ${sc.ball.r}`);
+            if (near(c, sc.flag.rect, COUNTER_FLAG_GAP)) fail(`${at}: counter ${JSON.stringify(c)} on the flag ${JSON.stringify(sc.flag.rect)}`);
             checks++;
           }
         }
@@ -380,6 +387,69 @@ describe('B. renderer (§3.1, §3.11)', () => {
     expect(Math.abs(f.counter!.rect.y + COUNTER_H / 2 - f.ball.y)).toBeLessThanOrEqual(16);
     expect(f.trail.length).toBeGreaterThanOrEqual(3);
     expect(f.shadow.y).toBeGreaterThanOrEqual(f.ball.y);
+  });
+});
+
+describe('loop-2 critic must-fixes 6 and 8 (minimap, ball in flight)', () => {
+  it('every flight frame from any lie: ball r ≥ 3 CSS px, the counter ≥ 12 px clear of the flag rect, centred on the ball', () => {
+    const bad: string[] = [];
+    for (const [w, h] of VIEWPORTS) {
+      const L = viewLayout(w, h);
+      for (const weather of [W('calm'), W('strong-head'), W('strong-tail')]) {
+        for (const from of [440, 371, 300, 209, 160, 120, 76, 45]) {
+          for (let moved = 1; moved <= from - 3; moved += 3) {
+            for (const kind of ['shot', 'escape'] as const) {
+              for (let t = 0; t <= (kind === 'shot' ? 1500 : 1300); t += 20) {
+                const sc = sceneAt(input(L, { weather, phase: 'flying', motionOn: true, flight: { kind, from, to: from - moved, moved, t } }));
+                const at = `${w}×${h} ${weather.id} ${kind} from ${from} moved ${moved} t ${t}`;
+                if (sc.ball.r < 3) bad.push(`${at}: r ${sc.ball.r}`);
+                const c = sc.counter!.rect;
+                if (near(c, sc.flag.rect, 12)) bad.push(`${at}: counter on flag`);
+                if (Math.abs(c.y + c.h / 2 - sc.ball.y) > 16 && c.y > L.bandTop && c.y + c.h < L.bandBottom) bad.push(`${at}: counter off the ball`);
+                if (c.x < sc.ball.x + 12) bad.push(`${at}: counter left of ball + 12`);
+                if (bad.length > 10) break;
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(bad.slice(0, 10)).toEqual([]);
+  }, 120_000);
+
+  it('a putt shrinks into the cup but the visible ball is never drawn under 3 CSS px', () => {
+    const L = viewLayout(390, 844);
+    for (let t = 0; t <= 1300; t += 10) {
+      const sc = sceneAt(input(L, { phase: 'flying', motionOn: true, remaining: 0, lie: 'green', holed: true, flight: { kind: 'putt', from: 20, to: 0, moved: 20, t } }));
+      if (sc.ball.visible) expect(sc.ball.r, `t ${t}`).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it('minimap bands span |y(r0) − y(r1)| from the smaller y, inside the strip; the pin is not amber', () => {
+    for (const [w, h] of VIEWPORTS) {
+      const L = viewLayout(w, h);
+      const m = minimapRect(L);
+      const shapes = minimapShapes(L);
+      const of = (band: string) => shapes.filter((s) => s.band === band);
+      const span = (r0: number, r1: number) => Math.abs(minimapY(L, r0) - minimapY(L, r1));
+      expect(of('rough')[0].rect).toMatchObject({ y: minimapY(L, 341), h: span(341, 440) });
+      expect(of('fairway')[0].rect).toMatchObject({ y: minimapY(L, 31), h: span(31, 420) });
+      expect(of('green')[0].rect).toMatchObject({ y: minimapY(L, 0), h: span(0, 30) });
+      expect(of('rough')[0].rect.h).toBeGreaterThan(20);
+      expect(of('fairway')[0].rect.h).toBeGreaterThan(100);
+      expect(of('water').length).toBeGreaterThanOrEqual(2);
+      expect(of('sand')).toHaveLength(4);
+      for (const s of shapes) {
+        const r = s.rect;
+        expect(r.h, `${w}×${h} ${s.band}`).toBeGreaterThan(0);
+        expect(r.x >= m.x + 2 && r.x + r.w <= m.x + m.w - 2 && r.y >= m.y + 2 && r.y + r.h <= m.y + m.h - 2, `${w}×${h} ${s.band} ${JSON.stringify(r)} inside ${JSON.stringify(m)}`).toBe(true);
+      }
+      // The pin is a cream pole with a coral pennant (CSS classes mm-pole, mm-pin); the ball dot is the amber lamp.
+      expect(of('pin')[0].cls).toBe('mm-pin');
+    }
+    const css = readFileSync(resolve(dirname(new URL(import.meta.url).pathname), '../index.css'), 'utf8');
+    expect(css).toMatch(/\.mm-pin\s*\{\s*fill:\s*var\(--error\)/);
+    expect(css).toMatch(/\.mm-dot\s*\{[^}]*background:\s*var\(--lamp\)/);
   });
 });
 

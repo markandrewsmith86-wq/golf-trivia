@@ -256,11 +256,22 @@ describe('play screen (§7.2–§7.6), reduced motion', () => {
     expect(document.activeElement).toBe(byId('play-again'));
     expect(document.body.textContent).not.toContain('+0 yds');
 
-    // Post-M1 fix: a second press straight after the final putt must not wipe the result.
+    // Post-M1 fix, tightened in M2 loop 2 (critic must-fix 1): presses straight after the final putt never wipe
+    // the result: not a click, not a mashed Enter, and not a held Enter's auto-repeat once the guard is over.
     expect(attr('play-again', 'data-armed')).toBe('false');
     fireEvent.click(byId('play-again'));
     expect(byId('hole-result')).toBeTruthy();
-    await waitFor(() => expect(attr('play-again', 'data-armed')).toBe('true'));
+    await user.keyboard('{Enter}');
+    expect(byId('hole-result')).toBeTruthy();
+    await new Promise((r) => setTimeout(r, 350));
+    await user.keyboard('{Enter}');
+    expect(byId('hole-result')).toBeTruthy();
+    await waitFor(() => expect(attr('play-again', 'data-armed')).toBe('true'), { timeout: 2000 });
+    // Armed, but the key went down before the guard ended and only repeats now: ignored.
+    fireEvent.keyDown(byId('play-again'), { key: 'Enter', repeat: true });
+    fireEvent.click(byId('play-again'), { detail: 0 });
+    expect(byId('hole-result')).toBeTruthy();
+    expect(attr('stroke-count', 'data-strokes')).toBe('3');
 
     await user.keyboard('{Enter}');
     expect(attr('distance-to-pin', 'data-yards')).toBe('440');

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  PLAY_AGAIN_GUARD_MS,
+  playAgainAllows,
   QUESTION_LIMIT_MS,
   REVEAL_MS,
   REVEAL_GUARD_MS,
@@ -94,5 +96,23 @@ describe('reveal timer helper (§7.5, §8.3)', () => {
     expect(c2).toEqual({ leftMs: REVEAL_MIN_RESUME_MS, runningSince: 9000 });
     expect(revealResume(c2, 9500)).toBe(c2); // already running
     expect(revealDeadline(c2)).toBe(11000);
+  });
+});
+
+describe('Play again guard (M2 loop 2, critic must-fix 1)', () => {
+  it('ignores everything for 1000 ms after the result appears', () => {
+    expect(PLAY_AGAIN_GUARD_MS).toBe(1000);
+    for (const t of [0, 100, 200, 350, 999]) {
+      expect(playAgainAllows({ resultAt: 5000, now: 5000 + t, keyboard: false, freshKeyDownAt: null })).toBe(false);
+      expect(playAgainAllows({ resultAt: 5000, now: 5000 + t, keyboard: true, freshKeyDownAt: 5000 + t })).toBe(false);
+    }
+  });
+  it('after the guard: a pointer counts; a key counts only if it went down fresh after the guard', () => {
+    expect(playAgainAllows({ resultAt: 5000, now: 6000, keyboard: false, freshKeyDownAt: null })).toBe(true);
+    // Deliberate Enter at 1100 ms.
+    expect(playAgainAllows({ resultAt: 5000, now: 6100, keyboard: true, freshKeyDownAt: 6100 })).toBe(true);
+    // A key that went down during the guard (held or mashed, now auto-repeating): ignored.
+    expect(playAgainAllows({ resultAt: 5000, now: 6100, keyboard: true, freshKeyDownAt: 5350 })).toBe(false);
+    expect(playAgainAllows({ resultAt: 5000, now: 6100, keyboard: true, freshKeyDownAt: null })).toBe(false);
   });
 });

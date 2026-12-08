@@ -94,7 +94,10 @@ export function mulberry32(seed: number) {
 interface Sprite {
   /** Depth (yds ahead of the camera) for back-to-front order. */
   a: number;
-  draw: () => void;
+  /** 0 dune, 1 scrub, 2 tee marker, 3 tree, 4 gorse, 5 lamp, 6 sign, 7 flag. */
+  kind: number;
+  /** Index into that kind's list. */
+  i: number;
 }
 
 /** Static world sprites, generated once (deterministic). */
@@ -109,7 +112,28 @@ const WORLD = (() => {
     for (const side of [-1, 1]) gorse.push({ r: r + Math.round(rnd() * 4), lat: side * (20 + Math.round(rnd() * 20)) });
   }
   const lamps = LAMP_R.flatMap((r) => [-1, 1].map((side) => ({ r, lat: side * LAMP_LAT })));
-  return { trees, gorse, lamps };
+  // Loop-2 art (critic should-fix 2): the rough is broken up everywhere, not only in band A. Grass tufts in the
+  // near field (they shrink to nothing far away) and dark scrub bushes along both sides of the whole hole.
+  const trnd = mulberry32(13);
+  const tufts: { r: number; lat: number; k: number }[] = [];
+  for (let r = 500; r >= -45; r -= 4) {
+    for (const side of [-1, 1]) {
+      tufts.push({ r: r + trnd() * 4, lat: side * (19.5 + trnd() * 22), k: Math.floor(trnd() * 3) });
+    }
+  }
+  const scrub: { r: number; lat: number; w: number }[] = [];
+  for (let r = 336; r >= -30; r -= 11) {
+    for (const side of [-1, 1]) {
+      if (trnd() < 0.25) continue;
+      scrub.push({ r: r + Math.round(trnd() * 6), lat: side * (23 + Math.round(trnd() * 16)), w: 2.5 + trnd() * 2 });
+    }
+  }
+  // Dunes behind the green (§3.4 "beyond the pin"): pine-silhouette mounds with marram grass.
+  const dunes: { r: number; lat: number; w: number; h: number }[] = [];
+  for (let lat = -66; lat <= 66; lat += 13) {
+    dunes.push({ r: -40 - Math.round(trnd() * 16), lat: lat + Math.round(trnd() * 6 - 3), w: 9 + trnd() * 6, h: 2.5 + trnd() * 2.5 });
+  }
+  return { trees, gorse, lamps, tufts, scrub, dunes };
 })();
 
 export interface Renderer {
@@ -204,6 +228,10 @@ export function createRenderer(canvas: CanvasLike, makeCanvas: MakeCanvas): Rend
 
   // ------------------------------------------------------------ helpers in art px
   let L!: ViewLayout;
+  const spritePool: Sprite[] = [];
+  const spriteSort: Sprite[] = [];
+  let spriteN = 0;
+  const byDepth = (p: Sprite, q: Sprite) => q.a - p.a;
   let cam = 0;
   /** Column px → art px. */
   const ax = (x: number) => Math.floor(x / S);
@@ -216,31 +244,56 @@ export function createRenderer(canvas: CanvasLike, makeCanvas: MakeCanvas): Rend
     ctx.fillRect(x, y, w, h);
   };
 
+  /** Ridge runs per art row (x, width pairs), rebuilt when the backing store's width changes. */
+  const ridgeRuns = new Map<number, number[]>();
+  let ridgeW = 0;
   /** One ground row (art row `row`): features as fillRect runs. */
+  // Loop 2 (perf): one hoisted span helper instead of a closure per ground row (less GC per frame).
+  let spanRow = 0;
+  let spanQ = 0;
+  const span = (lat0: number, lat1: number, colour: string | CanvasPattern) => {
+    const x0 = Math.max(0, Math.floor((L.cx + lat0 * L.K * spanQ) / S));
+    const x1 = Math.min(L.storeW, Math.ceil((L.cx + lat1 * L.K * spanQ) / S));
+    if (x1 <= x0) return;
+    fill(ctx, colour);
+    ctx.fillRect(x0, spanRow, x1 - x0, 1);
+  };
   const groundRow = (row: number, aMax: number) => {
     const yc = (row + 0.5) * S;
     const a = depthAtY(L, yc);
     if (a > aMax) {
       // Past the dunes: pine-silhouette dunes, then a strip of sea at the horizon.
-      fill(ctx, row - hRowOf(L) <= 3 ? TOKENS.water : dither(TOKENS.pine));
+      const k = row - hRowOf(L);
+      fill(ctx, k <= 3 ? TOKENS.water : dither(TOKENS.pine));
       rect(0, row, L.storeW, 1);
+      // Loop-2 art: dune ridges (moss crests in seeded runs) break up the far ground. Runs are cached per row.
+      if (k > 3 && k % 5 === 4) {
+        let runs = ridgeRuns.get(row);
+        if (!runs) {
+          runs = [];
+          const rr = mulberry32(row * 31 + 5);
+          for (let x = Math.floor(rr() * 6); x < L.storeW; x += 9 + Math.floor(rr() * 9)) runs.push(x, 3 + Math.floor(rr() * 5));
+          ridgeRuns.set(row, runs);
+        }
+        fill(ctx, TOKENS.moss);
+        for (let i = 0; i < runs.length; i += 2) rect(runs[i], row, runs[i + 1], 1);
+      }
       return;
     }
     const q = depthQ(a);
     const r = HOLE_YARDS - (cam + a);
-    const span = (lat0: number, lat1: number, colour: string | CanvasPattern) => {
-      const x0 = Math.max(0, Math.floor((L.cx + lat0 * L.K * q) / S));
-      const x1 = Math.min(L.storeW, Math.ceil((L.cx + lat1 * L.K * q) / S));
-      if (x1 <= x0) return;
-      fill(ctx, colour);
-      ctx.fillRect(x0, row, x1 - x0, 1);
-    };
+    spanRow = row;
+    spanQ = q;
     // Fairway with mowing stripes every 10 yds of r.
     if (r >= 31 && r <= 420) span(-18, 18, Math.floor(r / 10) % 2 === 0 ? TOKENS.pine : wash(TOKENS.pine));
-    // Tee box, cream-edged.
-    if (r >= 436 && r <= 444) {
-      span(-6, 6, TOKENS.cream);
-      span(-5.4, 5.4, wash(TOKENS.moss));
+    // Tee box (loop-2 art): a short-mown box with an ink outline and a cream edge all round.
+    if (r >= 435.4 && r <= 444.6) {
+      span(-6.7, 6.7, TOKENS.ink);
+      if (r < 436.2 || r > 443.8) span(-6, 6, TOKENS.cream);
+      else {
+        span(-6, 6, TOKENS.cream);
+        span(-5.3, 5.3, Math.floor(r) % 2 ? TOKENS.green : wash(TOKENS.green));
+      }
     }
     // Heron Creek and the plank footbridge.
     if (r >= 180 && r <= 365) {
@@ -295,6 +348,87 @@ export function createRenderer(canvas: CanvasLike, makeCanvas: MakeCanvas): Rend
     rect(x + Math.floor(w / 3), y - h, 1, 1);
     if (w > 3) rect(x + w - 2, y - h + 1, 1, 1);
   };
+  /**
+   * Grass tufts: a ground-level texture pass drawn before the sorted sprites, batched by colour (one fillStyle per
+   * colour), and only in the near field (a −40…90) where they are at least one art pixel tall (§3.8 budget).
+   */
+  const tuftRuns: number[][] = [[], [], []];
+  const tuftPass = () => {
+    const runs = tuftRuns;
+    for (const r of runs) r.length = 0;
+    for (const t of WORLD.tufts) {
+      const a = HOLE_YARDS - t.r - cam;
+      if (a < -40 || a > 90) continue;
+      const p = project(L, a, t.lat);
+      const h = Math.round(heightPx(L, 1.3 + t.k * 0.35, a) / S);
+      if (h < 1) continue;
+      const x = ax(p.x);
+      if (x < -1 || x > L.storeW) continue;
+      runs[t.k].push(x, ax(p.y), h);
+    }
+    const colours = [TOKENS.rough, TOKENS.rough, TOKENS.pine];
+    for (let k = 0; k < 3; k++) {
+      if (!runs[k].length) continue;
+      fill(ctx, colours[k]);
+      const rk = runs[k];
+      for (let i = 0; i < rk.length; i += 3) {
+        const x = rk[i];
+        const y = rk[i + 1];
+        const h = rk[i + 2];
+        rect(x, y - h, 1, h);
+        if (h >= 2) {
+          rect(x - 1, y - h + 1, 1, h - 1);
+          rect(x + 1, y - h + 1, 1, h - 1);
+        }
+      }
+    }
+  };
+  const scrubBush = (b: { r: number; lat: number; w: number }) => {
+    const p = at(b.r, b.lat);
+    const w = Math.max(1, Math.round(heightPx(L, b.w, p.a) / S));
+    const h = Math.max(1, Math.round(w * 0.55));
+    const x = ax(p.x) - Math.floor(w / 2);
+    const y = ax(p.y);
+    fill(ctx, TOKENS.ink);
+    rect(x - 1, y - h, w + 2, h + 1);
+    rect(x, y - h - 1, w, 1);
+    fill(ctx, TOKENS.pine);
+    rect(x, y - h, w, h);
+    if (w >= 3) {
+      fill(ctx, TOKENS.moss);
+      rect(x + 1, y - h, Math.max(1, Math.floor(w / 3)), 1);
+    }
+  };
+  const dune = (d: { r: number; lat: number; w: number; h: number }) => {
+    const p = at(d.r, d.lat);
+    const w = Math.max(2, Math.round(heightPx(L, d.w, p.a) / S));
+    const h = Math.max(1, Math.round(heightPx(L, d.h, p.a) / S));
+    const x = ax(p.x);
+    const y = ax(p.y);
+    for (let k = 0; k < h; k++) {
+      const half = Math.max(1, Math.round((w / 2) * Math.sqrt(1 - (k / h) ** 2)));
+      fill(ctx, TOKENS.ink);
+      rect(x - half - 1, y - k - 1, 2 * half + 2, 1);
+      fill(ctx, k === h - 1 ? TOKENS.moss : TOKENS.pine);
+      rect(x - half, y - k, 2 * half, 1);
+    }
+    // Marram grass on the crest.
+    if (w >= 6) {
+      fill(ctx, TOKENS.sand);
+      rect(x - 1, y - h - 1, 1, 1);
+      rect(x + 2, y - h, 1, 1);
+    }
+  };
+  const teeMarker = (lat: number) => {
+    const p = at(438, lat);
+    const s2 = Math.max(1, Math.round(heightPx(L, 0.9, p.a) / S));
+    const x = ax(p.x);
+    const y = ax(p.y);
+    fill(ctx, TOKENS.ink);
+    rect(x - 1, y - s2 - 1, s2 + 2, s2 + 2);
+    fill(ctx, TOKENS.error);
+    rect(x, y - s2, s2, s2);
+  };
   const glow = (x: number, y: number, radius: number) => {
     fill(ctx, TOKENS.lamp);
     for (const [k, o] of [
@@ -338,9 +472,25 @@ export function createRenderer(canvas: CanvasLike, makeCanvas: MakeCanvas): Rend
     const foot = ax(f.footY);
     const ph = Math.max(5, Math.round(f.poleH / S));
     const top = foot - ph;
-    // Cup.
+    // Cup (loop-2 art): an ink hole with a pale rim, sized by depth so it reads when the camera is close.
+    const aPin = HOLE_YARDS - cam;
+    const holed = sc.tagText === 'Holed';
+    const cw = Math.max(holed ? 5 : 3, Math.round(heightPx(L, 1.4, aPin) / S) | 1);
+    const ch = Math.max(1, Math.round(cw / 3));
+    const cx0 = x - Math.floor(cw / 2);
+    fill(ctx, wash(TOKENS.green));
+    rect(cx0 - 1, foot - ch, cw + 2, ch + 2);
     fill(ctx, TOKENS.ink);
-    rect(x - 1, foot, 3, 1);
+    rect(cx0, foot - ch + 1, cw, ch);
+    if (holed) {
+      // Holed: the ball sits in the cup, the pin glows, and a few cream sparkles hang round the flag.
+      glow(x, foot, Math.max(3, cw));
+      fill(ctx, TOKENS.ball);
+      rect(x, foot - ch + 1, 1, 1);
+      fill(ctx, TOKENS.cream);
+      const sp = Math.max(3, Math.round(f.poleH / S / 2));
+      for (const [dx, dy] of [[-sp - 2, -sp], [sp + 1, -2 * sp], [-2 * sp, -2 * sp - 1], [sp + 2, -sp + 1], [2, -3 * sp]]) rect(x + dx, foot + dy, 1, 1);
+    }
     // Pole: cream with an ink shade.
     fill(ctx, TOKENS.cream);
     rect(x, top, 1, ph);
@@ -422,6 +572,10 @@ export function createRenderer(canvas: CanvasLike, makeCanvas: MakeCanvas): Rend
       ctx!.imageSmoothingEnabled = false;
     }
     buildSky(L);
+    if (ridgeW !== L.storeW) {
+      ridgeW = L.storeW;
+      ridgeRuns.clear();
+    }
     const hRow = Math.floor(L.horizonY / S);
     if (sky) ctx!.drawImage(sky as unknown as CanvasImageSource, 0, 0);
     // Star twinkle (motion on only): three stars dim in turn.
@@ -458,18 +612,46 @@ export function createRenderer(canvas: CanvasLike, makeCanvas: MakeCanvas): Rend
     for (let row = hRow + 1; row < L.storeH; row++) groundRow(row, aMax);
 
     // Sprites, back to front; culled behind the viewer (a < −40) and past the dunes.
-    const sprites: Sprite[] = [];
-    const push = (r: number, d: () => void) => {
+    // Loop 2 (perf): a reused sprite list of (depth, kind, index), no per-frame closures.
+    spriteN = 0;
+    const push = (r: number, kind: number, i: number) => {
       const a = HOLE_YARDS - r - cam;
-      if (a >= -40 && a <= aMax) sprites.push({ a, draw: d });
+      if (a < -40 || a > aMax) return;
+      let sp = spritePool[spriteN];
+      if (!sp) spritePool[spriteN] = sp = { a: 0, kind: 0, i: 0 };
+      sp.a = a;
+      sp.kind = kind;
+      sp.i = i;
+      spriteN++;
     };
-    for (const t of WORLD.trees) push(t.r, () => tree(t));
-    for (const g of WORLD.gorse) push(g.r, () => gorse(g));
-    for (const l of WORLD.lamps) push(l.r, () => lamp(l));
-    for (const s of sc.signs) push(HOLE_YARDS - (s.a + cam), () => signPost(s));
-    push(0, () => flag(sc));
-    sprites.sort((p, q) => q.a - p.a);
-    for (const sp of sprites) sp.draw();
+    tuftPass();
+    WORLD.dunes.forEach((d, i) => push(d.r, 0, i));
+    WORLD.scrub.forEach((b, i) => push(b.r, 1, i));
+    push(438, 2, 0);
+    push(438, 2, 1);
+    WORLD.trees.forEach((t, i) => push(t.r, 3, i));
+    WORLD.gorse.forEach((g, i) => push(g.r, 4, i));
+    WORLD.lamps.forEach((l, i) => push(l.r, 5, i));
+    sc.signs.forEach((s, i) => push(HOLE_YARDS - (s.a + cam), 6, i));
+    push(0, 7, 0);
+    spritePool.length = Math.max(spritePool.length, spriteN);
+    const live = spriteSort;
+    live.length = spriteN;
+    for (let i = 0; i < spriteN; i++) live[i] = spritePool[i];
+    live.sort(byDepth);
+    for (let i = 0; i < spriteN; i++) {
+      const sp = live[i];
+      switch (sp.kind) {
+        case 0: dune(WORLD.dunes[sp.i]); break;
+        case 1: scrubBush(WORLD.scrub[sp.i]); break;
+        case 2: teeMarker(sp.i === 0 ? -4.5 : 4.5); break;
+        case 3: tree(WORLD.trees[sp.i]); break;
+        case 4: gorse(WORLD.gorse[sp.i]); break;
+        case 5: lamp(WORLD.lamps[sp.i]); break;
+        case 6: signPost(sc.signs[sp.i]); break;
+        default: flag(sc);
+      }
+    }
 
     // The ball: lie patch, shadow, trail, halo, ball, effects.
     const bx = ax(sc.ball.x - L.x0);
@@ -516,6 +698,15 @@ export function createRenderer(canvas: CanvasLike, makeCanvas: MakeCanvas): Rend
         rect(bx - hr + 1, by - hr, 2 * hr - 1, 2 * hr + 1);
         alpha(ctx!, 1);
       }
+      if (sc.state === 'flying') {
+        // Loop-2 critic must-fix 8: the lamp halo stays with the ball in flight, so a distant ball still reads.
+        const hr = big ? 3 : 2;
+        fill(ctx!, TOKENS.lamp);
+        alpha(ctx!, 0.25);
+        rect(bx - hr, by - hr + 1, 2 * hr + 2, 2 * hr);
+        rect(bx - hr + 1, by - hr, 2 * hr, 2 * hr + 2);
+        alpha(ctx!, 1);
+      }
       if (big) {
         fill(ctx!, TOKENS.ink);
         rect(bx - 2, by - 1, 5, 3);
@@ -523,10 +714,11 @@ export function createRenderer(canvas: CanvasLike, makeCanvas: MakeCanvas): Rend
         fill(ctx!, TOKENS.ball);
         rect(bx - 1, by - 1, 3, 3);
       } else {
+        // Never smaller than 2 × 2 art px of ball inside a 1-art-px ink outline (scene.ball.r ≥ 3 CSS px).
         fill(ctx!, TOKENS.ink);
-        rect(bx - 1, by - 1, 3, 3);
+        rect(bx - 1, by - 1, 4, 4);
         fill(ctx!, TOKENS.ball);
-        rect(bx, by, sc.ball.r >= 2 ? 2 : 1, sc.ball.r >= 2 ? 2 : 1);
+        rect(bx, by, 2, 2);
       }
     }
     if (sc.fx.puff) {

@@ -521,34 +521,21 @@ describe('A. wind copy (§2.5, §7)', () => {
     expect(selectWeather('?weather=calm&debug=scene&perf=1').id).toBe('calm');
     expect(warn).toHaveBeenCalledTimes(1);
 
+    // Owner rule (§12.1) and loop-2 critic must-fixes 2–3: the owner's titles, words-only effects.
+    const HEAD = 'Into the wind, common answers lose the most and rare answers punch through.';
+    const TAIL = 'With the wind behind you, rare answers gain the most.';
     const copy: Record<string, [string, string, string]> = {
       calm: ['Calm', 'No wind today. Every shot flies its full distance.', 'Weather: calm. No effect on distance.'],
-      'breeze-head': [
-        'Light headwind',
-        'Into the wind, common answers lose the most. Legendary loses 1%, Rare 2%, Uncommon 4%, Common 6%, Popular 9%.',
-        'Weather: light headwind. Common answers lose the most distance.',
-      ],
-      'strong-head': [
-        'Strong headwind',
-        'Into the wind, common answers lose the most. Legendary loses 2%, Rare 3%, Uncommon 6%, Common 10%, Popular 18%.',
-        'Weather: strong headwind. Common answers lose the most distance.',
-      ],
-      'breeze-tail': [
-        'Light tailwind',
-        'With the wind behind you, rare answers gain the most. Legendary gains 5%, Rare 4%, Uncommon 3%, Common 2%, Popular 1%.',
-        'Weather: light tailwind. Rare answers gain the most distance.',
-      ],
-      'strong-tail': [
-        'Strong tailwind',
-        'With the wind behind you, rare answers gain the most. Legendary gains 10%, Rare 8%, Uncommon 6%, Common 4%, Popular 3%.',
-        'Weather: strong tailwind. Rare answers gain the most distance.',
-      ],
+      'breeze-head': ['Breeze', HEAD, 'Weather: breeze. Common answers lose the most distance.'],
+      'strong-head': ['Strong headwind', HEAD, 'Weather: strong headwind. Common answers lose the most distance.'],
+      'breeze-tail': ['Breeze behind', TAIL, 'Weather: breeze behind. Rare answers gain the most distance.'],
+      'strong-tail': ['Strong tailwind', TAIL, 'Weather: strong tailwind. Rare answers gain the most distance.'],
     };
     for (const id of IDS) {
       const w = W(id);
       expect([weatherTitle(w), weatherEffect(w), weatherPlateText(w)], id).toEqual(copy[id]);
-      // Owner rule (§12): wind is described in words only — no numeric speed, no mph or km/h.
-      for (const t of [weatherTitle(w), weatherPlateText(w)]) expect(t, `${id}: ${t}`).not.toMatch(/\d|mph|km\/?h/i);
+      // Words only: no digit, percent sign, mph or km/h anywhere in the card, plate or screen-reader text.
+      for (const t of [weatherTitle(w), weatherEffect(w), weatherPlateText(w)]) expect(t, `${id}: ${t}`).not.toMatch(/\d|%|mph|km\/?h/i);
     }
     expect(IDS.map((id) => pennantFor(W(id)))).toEqual(['hang', 'half', 'flat', 'half', 'flat']);
     expect(IDS.map((id) => apexFactor(W(id)))).toEqual([1, 1.15, 1.15, 0.9, 0.9]);
@@ -572,30 +559,36 @@ describe('A. wind copy (§2.5, §7)', () => {
           for (const o of outcomes) next.push(applyOutcome(s, o));
           next.push(timeoutAnswer(s).state);
         }
-        frontier = next;
+        // Loop-2 critic must-fix 7: dedupe each frontier before expanding it (the same state is reached by many
+        // paths), which keeps the search well inside its time budget when the suite runs in parallel.
+        const unique = new Map<string, GameState>();
+        for (const s of next) if (!seen.has(key(s))) unique.set(key(s), s);
+        frontier = [...unique.values()];
       }
       expect(frontier.every((s) => seen.has(key(s)) || isOver(s) || s.strokes <= 9)).toBe(true);
+      // Checks are collected and asserted once per weather (an expect() per state made this test the slowest in
+      // the suite; loop-2 critic must-fix 7).
+      const bad: string[] = [];
+      const norm = (x: GameState) => JSON.stringify({ ...x, timeouts: 0, lastShot: { ...x.lastShot!, timeout: false, message: '', answer: '' } });
       for (const s of seen.values()) {
-        expect(s.strokes, id).toBeLessThanOrEqual(9);
+        if (s.strokes > 9) bad.push(`strokes ${s.strokes}: ${key(s)}`);
+        // Every correct full shot moves the ball ≥ 25 yds or stops pin-high (no trap).
+        const shot = s.lastShot;
+        if (shot?.event === 'full-shot' && !(shot.moved >= 25 || shot.to === 3)) bad.push(`trap: ${shot.message}`);
         if (isOver(s)) {
-          expect(scoreFor(s.strokes, s.pickedUp).label).toBeTruthy();
+          if (!scoreFor(s.strokes, s.pickedUp).label) bad.push(`no result: ${key(s)}`);
           continue;
         }
-        expect(currentQuestion(s), `${id} ${key(s)}`).not.toBeNull();
-        expect(s.mainIndex).toBeLessThan(9);
+        if (currentQuestion(s) === null) bad.push(`no question: ${key(s)}`);
+        if (s.mainIndex >= 9) bad.push(`main queue exhausted: ${key(s)}`);
         const t = timeoutAnswer(s).state;
         const w = submitAnswer(s, 'xyzzy').state;
-        const norm = (x: GameState) => ({ ...x, timeouts: 0, lastShot: { ...x.lastShot!, timeout: false, message: '', answer: '' } });
-        expect(norm(t)).toEqual(norm(w));
-        expect(t.lastShot!.timeout).toBe(true);
+        if (norm(t) !== norm(w) || t.lastShot!.timeout !== true) bad.push(`timeout != wrong: ${key(s)}`);
       }
-      // Every correct full shot moves the ball ≥ 25 yds or stops pin-high (no trap).
-      for (const s of seen.values()) {
-        const shot = s.lastShot;
-        if (shot?.event === 'full-shot') expect(shot.moved >= 25 || shot.to === 3, `${id} ${shot.message}`).toBe(true);
-      }
+      expect(bad.slice(0, 5), id).toEqual([]);
+      expect(seen.size, id).toBeGreaterThan(1000);
     }
-  });
+  }, 30_000);
 
   it('AC16: determinism: the same answers and weather give identical states after every stroke', () => {
     const answers = ['Mayo', 'xyzzy', 'Oregon', 'Alpha', 'xyzzy', 'Hydrogen', 'Brazil', 'Paris', 'German'];

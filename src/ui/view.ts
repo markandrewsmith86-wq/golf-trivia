@@ -292,6 +292,10 @@ export const TAG_GAP = 12;
 export const COUNTER_W = 88;
 export const COUNTER_H = 24;
 export const BALL_R = 5;
+/** The smallest the ball is ever drawn, CSS px radius (2 × 2 art px + a 1-art-px ink outline). */
+export const BALL_MIN_R = 3;
+/** The counter plate keeps at least this far from the flag's rect (loop-2 critic must-fix 8). */
+export const COUNTER_FLAG_GAP = 12;
 export const PLATE_H: Record<LayoutMode, number> = { regular: 28, compact: 24 };
 
 /** The `weather-plate` box (column px): x 8, y bandTop + 8, ≤ 240 wide. */
@@ -308,6 +312,42 @@ export function minimapRect(L: ViewLayout): Rect {
 export function minimapY(L: ViewLayout, r: number): number {
   const m = minimapRect(L);
   return roundHalfUp(m.y + 6 + (clamp(r, 0, HOLE_YARDS) / HOLE_YARDS) * (m.h - 12));
+}
+
+export type MinimapBand = 'rough' | 'fairway' | 'water' | 'sand' | 'green' | 'tee' | 'tick' | 'pole' | 'pin';
+/**
+ * The strip's painted shapes (column px; §3.9). Loop-2 critic must-fix 6a: a band from r0 to r1 spans
+ * |y(r0) − y(r1)| px from the smaller y (the old code took y(r0) − y(r1), which was negative and clamped to 1 px).
+ * Should-fix 6: the pin is a cream pole with a coral pennant, so it never reads as the amber ball dot.
+ */
+export function minimapShapes(L: ViewLayout): { band: MinimapBand; cls: string; rect: Rect }[] {
+  const m = minimapRect(L);
+  const x = m.x + 2; // inner left (inside the 2 px border); inner width 16
+  const y = (r: number) => minimapY(L, r);
+  const span = (r0: number, r1: number) => ({ y: Math.min(y(r0), y(r1)), h: Math.max(1, Math.abs(y(r0) - y(r1))) });
+  const out: { band: MinimapBand; cls: string; rect: Rect }[] = [];
+  const add = (band: MinimapBand, cls: string, rect: Rect) => out.push({ band, cls, rect });
+  const rough = span(341, 440);
+  add('rough', 'mm-rough', { x: x + 2, y: rough.y, w: 12, h: rough.h });
+  const fw = span(31, 420);
+  add('fairway', 'mm-fairway', { x: x + 5, y: fw.y, w: 6, h: fw.h });
+  const tee = span(436, 444);
+  add('tee', 'mm-tee', { x: x + 6, y: tee.y, w: 4, h: Math.max(2, tee.h) });
+  // Heron Creek crossing band B (r 335 → 205), drawn as a short diagonal of 2-px steps.
+  const c0 = y(335);
+  const c1 = y(205);
+  const steps = Math.max(1, Math.round((c1 - c0) / 2));
+  for (let i = 0; i <= Math.min(steps, 6); i++) {
+    const k = i / Math.min(steps, 6);
+    add('water', 'mm-water', { x: x + 1 + Math.round(k * 12), y: Math.round(c0 + k * (c1 - c0)), w: 3, h: 2 });
+  }
+  for (const b of BUNKERS) add('sand', 'mm-sand', { x: x + (b.lat > 0 ? 10 : 3), y: y(b.r) - 1, w: 3, h: 3 });
+  const g = span(0, 30);
+  add('green', 'mm-green', { x: x + 3, y: g.y, w: 10, h: g.h });
+  for (const r of [300, 200, 100]) add('tick', 'mm-tick', { x: x, y: y(r), w: 3, h: 1 });
+  add('pole', 'mm-pole', { x: x + 8, y: y(0) - 4, w: 1, h: 5 });
+  add('pin', 'mm-pin', { x: x + 5, y: y(0) - 4, w: 3, h: 2 });
+  return out;
 }
 
 /** Sign label font size round(18√q) and box (column px) at depth a. */
@@ -457,10 +497,11 @@ export function sceneAt(inp: SceneInput): Scene {
   let counter: Scene['counter'] = null;
   if (f && (f.kind === 'shot' || f.kind === 'escape' || f.kind === 'putt')) {
     const cy = clamp(ball.y, L.bandTop + COUNTER_H / 2, L.bandBottom - COUNTER_H / 2);
-    counter = {
-      rect: { x: ball.x + TAG_GAP + x0, y: roundHalfUp(cy - COUNTER_H / 2), w: COUNTER_W, h: COUNTER_H },
-      value: counterAt(f.moved, f.t, flightF(f.kind)),
-    };
+    const rect = { x: ball.x + TAG_GAP + x0, y: roundHalfUp(cy - COUNTER_H / 2), w: COUNTER_W, h: COUNTER_H };
+    // Loop-2 critic must-fix 8: the plate never sits on the flag (it read as "the drive reached the pin"). It is
+    // nudged right, clear of the flag's rect, keeping its vertical centre on the ball.
+    if (near(rect, flagRect, COUNTER_FLAG_GAP)) rect.x = Math.max(rect.x, flagRect.x + flagRect.w + COUNTER_FLAG_GAP);
+    counter = { rect, value: counterAt(f.moved, f.t, flightF(f.kind)) };
   }
 
   // Lie patch under the resting ball (the bunker patch also appears during a bunker miss).
@@ -516,7 +557,8 @@ export function sceneAt(inp: SceneInput): Scene {
       heightYds: pose.h,
       x: ball.x + x0,
       y: ball.y,
-      r: BALL_R * pose.scale * Math.min(1, Math.max(0.35, depthQ(ball.a))),
+      // Loop-2 critic must-fix 8: never under BALL_MIN_R (a 2 × 2 art-pixel ball inside its ink outline).
+      r: Math.max(BALL_MIN_R, BALL_R * pose.scale * Math.min(1, Math.max(0.35, depthQ(ball.a)))),
       visible: pose.visible,
       lat: pose.lat,
       groundA: ball.a,

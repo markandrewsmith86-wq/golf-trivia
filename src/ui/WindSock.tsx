@@ -1,27 +1,28 @@
 /**
- * `weather-icon`: an inline-SVG pixel windsock (specs/M2.md §2.8), aria-hidden. Calm: the sock hangs down.
- * Breeze: raised about 45°. Strong: straight out. Head: it points down the screen, towards the player;
- * tail: up, towards the pin. It flutters only with motion on (CSS, off under reduced motion).
+ * `weather-icon`: an inline-SVG pixel windsock (specs/M2.md §2.8), aria-hidden. It flutters only with motion on
+ * (CSS, off under reduced motion).
+ *
+ * Loop-2 critic must-fix 4. The sock is drawn from explicit pixels on a 20 × 20 grid (no rotation), so nothing can
+ * fall outside the viewBox:
+ * - strength sets the pose: calm hangs short down the mast; a breeze raises it about 45°; a strong wind holds it
+ *   horizontal;
+ * - direction is a chevron under the sock, not up/down: head points down the screen (the wind comes at you),
+ *   tail points up it (towards the pin). Calm has no chevron.
  */
 import type { Weather } from '../game/weather';
+import { SOCK_GRID, sockPixels, type SockFill } from './sockArt';
 
-/**
- * Sock angle in degrees (SVG rotation of a sock drawn pointing right from the mast top). Calm hangs straight
- * down (short and folded). With wind the sock points down the screen (head) or up it (tail): straight for a
- * strong wind, 30° off for a breeze (raised about 45° from hanging).
- */
-function angleFor(w: Weather): number {
-  if (w.strength === 'calm' || !w.direction) return 90;
-  const off = w.strength === 'breeze' ? 30 : 0;
-  return w.direction === 'head' ? 90 - off : -90 + off;
-}
+const FILL: Record<SockFill, string> = {
+  ink: 'var(--ink)',
+  mast: 'var(--parchment)',
+  red: 'var(--error)',
+  white: 'var(--cream)',
+  chevron: 'var(--mint)',
+};
 
 export function WindSock({ weather, small = false }: { weather: Weather; small?: boolean }) {
   const size = small ? 18 : 40;
-  const a = angleFor(weather);
   const calm = weather.strength === 'calm';
-  // The sock: 4 stepped stripe segments, shorter (folded) in calm.
-  const segs = calm ? 3 : 4;
   return (
     <svg
       className={`weather-icon${calm ? '' : ' flutter'}`}
@@ -31,27 +32,13 @@ export function WindSock({ weather, small = false }: { weather: Weather; small?:
       focusable="false"
       width={size}
       height={size}
-      viewBox="0 0 20 20"
+      viewBox={`0 0 ${SOCK_GRID} ${SOCK_GRID}`}
       shapeRendering="crispEdges"
+      overflow="hidden"
     >
-      {/* Mast */}
-      <rect x={9} y={2} width={2} height={17} fill="var(--ink)" />
-      <rect x={9} y={2} width={1} height={17} fill="var(--parchment)" />
-      <g transform={`rotate(${a} 10 3)`}>
-        {Array.from({ length: segs }, (_v, i) => (
-          <rect
-            key={i}
-            x={11 + i * 2}
-            y={1}
-            width={2}
-            height={4 - Math.min(i, 2)}
-            transform={`translate(0 ${Math.min(i, 2) / 2})`}
-            fill={i % 2 ? 'var(--cream)' : 'var(--error)'}
-            stroke="var(--ink)"
-            strokeWidth={0.5}
-          />
-        ))}
-      </g>
+      {sockPixels(weather).map((p, i) => (
+        <rect key={i} className={p.fill === 'red' || p.fill === 'white' ? 'sock' : undefined} x={p.x} y={p.y} width={p.w} height={p.h} fill={FILL[p.fill]} />
+      ))}
     </svg>
   );
 }

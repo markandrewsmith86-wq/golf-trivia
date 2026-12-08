@@ -31,7 +31,10 @@ async function instrument(page: Page) {
     const hit = (a: DOMRect, b: DOMRect) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
     setInterval(() => {
       const state = hp.dataset.state ?? '';
-      const c = q('yardage-counter');
+      // M2 loop 2 (harness): the counter is empty and visibility:hidden until the ball has moved 1 yd (loop-1 fix b), so
+      // a sample taken in that first frame is not a counter reading.
+      const cEl = q('yardage-counter');
+      const c = cEl && getComputedStyle(cEl).visibility !== 'hidden' ? cEl : null;
       const body = document.body.innerText;
       push('sample', state, {
         info: JSON.stringify({

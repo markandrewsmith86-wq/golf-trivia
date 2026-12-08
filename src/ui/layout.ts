@@ -108,7 +108,7 @@ const SIGN_SPOTS: { yards: SignYards; label: string }[] = [
   { yards: 100, label: '100' },
 ];
 
-const LABEL_SPOTS: { band: Band; name: string; range: string; yards: number }[] = [
+export const LABEL_SPOTS: readonly { band: Band; name: string; range: string; yards: number }[] = [
   { band: 'rough', name: 'Gorse rough', range: '341–440 yds', yards: 390 },
   { band: 'water', name: 'Heron Creek', range: 'Water 201–340', yards: 270 },
   { band: 'bunker', name: 'Bunkers', range: '31–200 yds', yards: 115 },

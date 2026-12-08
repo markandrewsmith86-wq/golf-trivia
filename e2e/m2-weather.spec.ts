@@ -5,7 +5,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { Model, bottom, box, right, tid } from './support';
 import {
-  ROUTE_71, ROUTE_72, SIZES, TIMEOUT, WEATHER_COPY, WEATHER_IDS, WIND_SENTENCE, dismissReveal, land, m2shot, open, scene, start, submit,
+  NO_NUMBERS, ROUTE_71, ROUTE_72, SIZES, TIMEOUT, WEATHER_COPY, WEATHER_IDS, WIND_SENTENCE, dismissReveal, land, m2shot, open, scene, start, submit,
   type WeatherId,
 } from './m2-support';
 
@@ -43,6 +43,57 @@ async function expectWRow(page: Page, row: WRow, label: string) {
   else await expect(tid(page, 'reveal-wind')).toHaveCount(0);
 }
 
+/**
+ * Loop-2 critic must-fix 5 (AC33 geometric check): every hazard-label box lies fully inside the viewport and above
+ * the start-sheet top, and elementFromPoint at its centre returns the label (nothing covers it).
+ */
+async function expectLegendClear(page: Page) {
+  const r = await page.evaluate(() => {
+    const sheetTop = document.querySelector('[data-testid="start-sheet"]')!.getBoundingClientRect().top;
+    return [...document.querySelectorAll<HTMLElement>('[data-testid="hazard-label"]')].map((e) => {
+      const b = e.getBoundingClientRect();
+      const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+      return { text: e.innerText.replace(/\s+/g, ' '), top: b.top, bottom: b.bottom, left: b.left, right: b.right, sheetTop, hit: !!hit && e.contains(hit), vw: innerWidth };
+    });
+  });
+  expect(r).toHaveLength(4);
+  for (const l of r) {
+    expect(l.top, `${l.text} top in view`).toBeGreaterThanOrEqual(0);
+    expect(l.left >= 0 && l.right <= l.vw, `${l.text} inside x`).toBe(true);
+    expect(l.bottom, `${l.text} above the start sheet`).toBeLessThanOrEqual(l.sheetTop);
+    expect(l.hit, `${l.text}: elementFromPoint at its centre returns it`).toBe(true);
+  }
+}
+
+test.describe('AC33 hazard legend fully visible (loop-2 must-fix 5)', () => {
+  for (const [w, h] of [[320, 568], [360, 640], [375, 548], [375, 667], [390, 500], [390, 844], [1280, 800]] as const) {
+    test(`${w}×${h}`, async ({ page }) => {
+      await page.setViewportSize({ width: w, height: h });
+      for (const id of ['strong-head', 'calm'] as WeatherId[]) {
+        await open(page, { weather: id });
+        expect(await page.evaluate(() => window.scrollY)).toBe(0);
+        await expectLegendClear(page);
+      }
+    });
+  }
+});
+
+test('Owner rule: the weather is words only on the card, the plate and the screen-reader text, in all five weathers', async ({ page }) => {
+  for (const id of WEATHER_IDS) {
+    await open(page, { weather: id });
+    const card = await tid(page, 'weather-card').innerText();
+    expect(card, `${id} card`).not.toMatch(NO_NUMBERS);
+    // (the snapshot's own `[level=2]` heading marker is not page text)
+    expect((await tid(page, 'weather-card').ariaSnapshot()).replace(/\[level=\d\]/g, ''), `${id} card a11y`).not.toMatch(NO_NUMBERS);
+    await tid(page, 'tee-off').click();
+    const plate = tid(page, 'weather-plate');
+    expect(await plate.innerText(), `${id} plate`).not.toMatch(NO_NUMBERS);
+    expect(await tid(page, 'weather-plate-sr').textContent(), `${id} sr`).not.toMatch(NO_NUMBERS);
+    expect((await plate.ariaSnapshot()).replace(/\[level=\d\]/g, ''), `${id} plate a11y`).not.toMatch(NO_NUMBERS);
+    expect(await plate.evaluate((e) => e.outerHTML), `${id} plate html`).not.toMatch(/\d+\s*(mph|km)|%/i);
+  }
+});
+
 // ------------------------------------------------------------------------------------------------ AC33
 for (const [name, vp] of [['390×844', SIZES.regular], ['375×548', SIZES.compact]] as const) {
   test.describe(`AC33 start screen weather card ${name}`, () => {
@@ -55,8 +106,8 @@ for (const [name, vp] of [['390×844', SIZES.regular], ['375×548', SIZES.compac
         await expect(tid(page, 'weather-kicker')).toHaveText("Today's weather");
         await expect(tid(page, 'weather-title')).toHaveText(c.title);
         await expect(tid(page, 'weather-effect')).toHaveText(c.effect);
-        // Owner rule §12.1: words only, no speed or unit.
-        expect(await tid(page, 'weather-card').textContent()).not.toMatch(/\d+\s*(mph|km)/i);
+        // Owner rule §12.1: words only, no speed, unit or percentage.
+        expect(await tid(page, 'weather-card').textContent()).not.toMatch(NO_NUMBERS);
         const icon = tid(page, 'weather-card').getByTestId('weather-icon');
         await expect(icon).toHaveAttribute('data-wind', id);
         await expect(icon).toHaveAttribute('aria-hidden', 'true');
@@ -70,6 +121,7 @@ for (const [name, vp] of [['390×844', SIZES.regular], ['375×548', SIZES.compac
         await expect(legend).toHaveCount(1);
         const texts = await legend.getByTestId('hazard-label').evaluateAll((ls) => ls.map((l) => (l.textContent ?? '').replace(/\s+/g, ' ').trim()));
         expect(texts).toEqual(['Gorse rough 341–440 yds', 'Heron Creek Water 201–340', 'Bunkers 31–200 yds', 'Green 0–30 yds']);
+        await expectLegendClear(page);
         if (name === '390×844') await m2shot(page, `start-${id}`);
       });
     }
@@ -115,7 +167,7 @@ for (const motion of ['reduce', 'no-preference'] as const) {
         const plate = tid(page, 'weather-plate');
         const vis = plate.locator('[aria-hidden="true"]').first();
         await expect(vis).toHaveText(c.title);
-        expect(await plate.innerText()).not.toMatch(/\d+\s*(mph|km)/i);
+        expect(await plate.innerText()).not.toMatch(NO_NUMBERS);
         expect((await tid(page, 'weather-plate-sr').innerText()).trim()).toBe(c.sr);
         expect(await plate.ariaSnapshot()).toContain(c.sr);
         expect(await plate.ariaSnapshot()).not.toContain(`${c.title}\n`);
