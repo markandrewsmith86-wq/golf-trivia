@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   PLAY_AGAIN_GUARD_MS,
+  PLAY_AGAIN_QUIET_MS,
   playAgainAllows,
+  playAgainArmAt,
   QUESTION_LIMIT_MS,
   REVEAL_MS,
   REVEAL_GUARD_MS,
@@ -103,16 +105,45 @@ describe('Play again guard (M2 loop 2, critic must-fix 1)', () => {
   it('ignores everything for 1000 ms after the result appears', () => {
     expect(PLAY_AGAIN_GUARD_MS).toBe(1000);
     for (const t of [0, 100, 200, 350, 999]) {
-      expect(playAgainAllows({ resultAt: 5000, now: 5000 + t, keyboard: false, freshKeyDownAt: null })).toBe(false);
-      expect(playAgainAllows({ resultAt: 5000, now: 5000 + t, keyboard: true, freshKeyDownAt: 5000 + t })).toBe(false);
+      expect(playAgainAllows({ resultAt: 5000, now: 5000 + t, keyboard: false, key: null, prevKeyDownAt: null })).toBe(false);
+      expect(playAgainAllows({ resultAt: 5000, now: 5000 + t, keyboard: true, key: { at: 5000 + t, repeat: false }, prevKeyDownAt: null })).toBe(false);
     }
   });
   it('after the guard: a pointer counts; a key counts only if it went down fresh after the guard', () => {
-    expect(playAgainAllows({ resultAt: 5000, now: 6000, keyboard: false, freshKeyDownAt: null })).toBe(true);
-    // Deliberate Enter at 1100 ms.
-    expect(playAgainAllows({ resultAt: 5000, now: 6100, keyboard: true, freshKeyDownAt: 6100 })).toBe(true);
-    // A key that went down during the guard (held or mashed, now auto-repeating): ignored.
-    expect(playAgainAllows({ resultAt: 5000, now: 6100, keyboard: true, freshKeyDownAt: 5350 })).toBe(false);
-    expect(playAgainAllows({ resultAt: 5000, now: 6100, keyboard: true, freshKeyDownAt: null })).toBe(false);
+    expect(playAgainAllows({ resultAt: 5000, now: 6000, keyboard: false, key: null, prevKeyDownAt: null })).toBe(true);
+    // Deliberate Enter at 1100 ms (the last key before it was the final putt, long before).
+    expect(playAgainAllows({ resultAt: 5000, now: 6100, keyboard: true, key: { at: 6100, repeat: false }, prevKeyDownAt: 4000 })).toBe(true);
+    expect(playAgainAllows({ resultAt: 5000, now: 6100, keyboard: true, key: { at: 6100, repeat: false }, prevKeyDownAt: null })).toBe(true);
+    // A key that went down during the guard and now auto-repeats: ignored.
+    expect(playAgainAllows({ resultAt: 5000, now: 6100, keyboard: true, key: { at: 6100, repeat: true }, prevKeyDownAt: 6070 })).toBe(false);
+    expect(playAgainAllows({ resultAt: 5000, now: 6100, keyboard: true, key: null, prevKeyDownAt: null })).toBe(false);
+  });
+  it('should-fix 2: a key counts only after PLAY_AGAIN_QUIET_MS of keyboard quiet past the guard', () => {
+    expect(PLAY_AGAIN_QUIET_MS).toBe(400);
+    expect(playAgainArmAt(5000, null)).toBe(6000);
+    expect(playAgainArmAt(5000, 5500)).toBe(6000);
+    expect(playAgainArmAt(5000, 5800)).toBe(6200);
+    expect(playAgainArmAt(5000, 7000)).toBe(7400);
+    // Mashed every 100 ms for 3 s: no press ever counts.
+    let prev: number | null = null;
+    for (let t = 5000; t <= 8000; t += 100) {
+      expect(playAgainAllows({ resultAt: 5000, now: t, keyboard: true, key: { at: t, repeat: false }, prevKeyDownAt: prev }), `mash at ${t}`).toBe(false);
+      prev = t;
+    }
+    // Mashed every 350 ms: still never 400 ms of quiet.
+    prev = null;
+    for (let t = 5000; t <= 8000; t += 350) {
+      expect(playAgainAllows({ resultAt: 5000, now: t, keyboard: true, key: { at: t, repeat: false }, prevKeyDownAt: prev }), `mash at ${t}`).toBe(false);
+      prev = t;
+    }
+    // One Enter after 500 ms of quiet: counts. After 399 ms: not; after exactly 400 ms: counts.
+    expect(playAgainAllows({ resultAt: 5000, now: 8500, keyboard: true, key: { at: 8500, repeat: false }, prevKeyDownAt: 8000 })).toBe(true);
+    expect(playAgainAllows({ resultAt: 5000, now: 8399, keyboard: true, key: { at: 8399, repeat: false }, prevKeyDownAt: 8000 })).toBe(false);
+    expect(playAgainAllows({ resultAt: 5000, now: 8400, keyboard: true, key: { at: 8400, repeat: false }, prevKeyDownAt: 8000 })).toBe(true);
+    // Quiet that ends inside the guard is not enough: the press itself must be past the guard.
+    expect(playAgainAllows({ resultAt: 5000, now: 5900, keyboard: true, key: { at: 5900, repeat: false }, prevKeyDownAt: 5000 })).toBe(false);
+    // A pointer is held off while keys are still going.
+    expect(playAgainAllows({ resultAt: 5000, now: 7100, keyboard: false, key: { at: 7000, repeat: true }, prevKeyDownAt: 6950 })).toBe(false);
+    expect(playAgainAllows({ resultAt: 5000, now: 7400, keyboard: false, key: { at: 7000, repeat: true }, prevKeyDownAt: 6950 })).toBe(true);
   });
 });

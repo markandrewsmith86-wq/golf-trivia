@@ -18,19 +18,34 @@ export const REVEAL_GUARD_MS = 300;
  */
 export const PLAY_AGAIN_GUARD_MS = 1000;
 
+/** Loop-2 critic should-fix 2: a key press on Play again needs this much keyboard quiet (no keydown, repeats included) first. */
+export const PLAY_AGAIN_QUIET_MS = 400;
+
+/** One keydown seen while the result is up (or just before it): when, and whether it was an auto-repeat. */
+export interface KeyDownMark {
+  at: number;
+  repeat: boolean;
+}
+
 /**
- * Whether an activation of Play again counts (M2 loop 2, critic must-fix 1). Pure.
- * - Nothing counts until PLAY_AGAIN_GUARD_MS after the result appeared.
- * - A keyboard activation (Enter or Space on the button, `keyboard: true`) counts only if its key went down fresh
- *   (not an auto-repeat) at or after the arm time, i.e. the key was released and pressed again once the result was
- *   up and armed. A key held or mashed from the final shot never restarts the round.
- * - A pointer activation needs only the time.
+ * When Play again is armed: PLAY_AGAIN_GUARD_MS after the result appeared, and PLAY_AGAIN_QUIET_MS after the last
+ * keydown (any key, auto-repeats included). Pure.
  */
-export function playAgainAllows(o: { resultAt: number; now: number; keyboard: boolean; freshKeyDownAt: number | null }): boolean {
-  const armAt = o.resultAt + PLAY_AGAIN_GUARD_MS;
-  if (o.now < armAt) return false;
-  if (!o.keyboard) return true;
-  return o.freshKeyDownAt !== null && o.freshKeyDownAt >= armAt;
+export function playAgainArmAt(resultAt: number, lastKeyDownAt: number | null): number {
+  return Math.max(resultAt + PLAY_AGAIN_GUARD_MS, lastKeyDownAt === null ? -Infinity : lastKeyDownAt + PLAY_AGAIN_QUIET_MS);
+}
+
+/**
+ * Whether an activation of Play again counts (M2 loop 2 critic must-fix 1, tightened by should-fix 2). Pure.
+ * - A keyboard activation (Enter or Space on the button, `keyboard: true`) is judged by the keydown that made it
+ *   (`key`, the latest keydown): it must be fresh (not an auto-repeat), at or after the 1 s guard, and at least
+ *   PLAY_AGAIN_QUIET_MS after the keydown before it (`prevKeyDownAt`). Mashed, held or repeating keys never restart.
+ * - A pointer activation needs the button armed at `now` (guard over, and keyboard quiet since `key`).
+ */
+export function playAgainAllows(o: { resultAt: number; now: number; keyboard: boolean; key: KeyDownMark | null; prevKeyDownAt: number | null }): boolean {
+  if (!o.keyboard) return o.now >= playAgainArmAt(o.resultAt, o.key ? o.key.at : o.prevKeyDownAt);
+  if (!o.key || o.key.repeat) return false;
+  return o.key.at >= playAgainArmAt(o.resultAt, o.prevKeyDownAt);
 }
 
 /** With motion on, the reveal fades out over its last 150 ms (§7.5). */

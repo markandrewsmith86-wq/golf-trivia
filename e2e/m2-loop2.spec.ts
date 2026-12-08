@@ -39,8 +39,8 @@ for (const [label, motion] of motions) {
         expect(presses).toBeGreaterThanOrEqual(2);
         await expect(tid(page, 'hole-result')).toHaveAttribute('data-strokes', '3');
         await expect(tid(page, 'play-again')).toBeFocused();
-        // A deliberate Enter 1100 ms after the result appeared starts a new round.
-        await page.clock.runFor(resultAt + 1100 - t);
+        // A deliberate Enter past the guard, after 500 ms of keyboard quiet (should-fix 2), starts a new round.
+        await page.clock.runFor(Math.max(resultAt + 1100 - t, 500));
         await expect(tid(page, 'play-again')).toHaveAttribute('data-armed', 'true');
         await page.keyboard.press('Enter');
         await expect(tid(page, 'hole-result')).toHaveCount(0);
@@ -51,7 +51,7 @@ for (const [label, motion] of motions) {
   });
 }
 
-test('Must-fix 1: a held Enter (auto-repeat) after the guard never restarts; a fresh press does', async ({ page }) => {
+test('Must-fix 1: a held Enter (auto-repeat) after the guard never restarts; a fresh press after keyboard quiet does', async ({ page }) => {
   await start(page, { clock: true });
   await playSteps(page, BIRDIE);
   await expect(tid(page, 'hole-result')).toHaveAttribute('data-strokes', '3');
@@ -62,6 +62,9 @@ test('Must-fix 1: a held Enter (auto-repeat) after the guard never restarts; a f
   await page.keyboard.down('Enter');
   await expect(tid(page, 'hole-result')).toHaveAttribute('data-strokes', '3');
   await page.keyboard.up('Enter');
+  await page.keyboard.press('Enter'); // fresh, but straight after the repeats: no keyboard quiet yet (should-fix 2)
+  await expect(tid(page, 'hole-result')).toHaveAttribute('data-strokes', '3');
+  await page.clock.runFor(500);
   await page.keyboard.press('Enter');
   await expect(tid(page, 'hole-result')).toHaveCount(0);
   await expect(tid(page, 'stroke-count')).toHaveAttribute('data-strokes', '0');
@@ -72,9 +75,11 @@ test('Must-fix 1: a click on Play again inside the 1000 ms guard is ignored; aft
   await playSteps(page, BIRDIE);
   await page.clock.runFor(900);
   await expect(tid(page, 'play-again')).toHaveAttribute('data-armed', 'false');
-  await tid(page, 'play-again').click();
+  await expect(tid(page, 'play-again')).toHaveAttribute('aria-disabled', 'true');
+  await tid(page, 'play-again').click({ force: true }); // aria-disabled: Playwright would wait for it to enable
   await expect(tid(page, 'hole-result')).toHaveAttribute('data-strokes', '3');
   await page.clock.runFor(150);
+  await expect(tid(page, 'play-again')).not.toHaveAttribute('aria-disabled', 'true');
   await tid(page, 'play-again').click();
   await expect(tid(page, 'hole-result')).toHaveCount(0);
 });

@@ -36,7 +36,7 @@ import {
 } from './game/display';
 import { EMPTY_ANSWER_MESSAGE, currentQuestion, isOver, type GameState } from './game/engine';
 import { HOLE, scoreFor } from './game/rules';
-import { PLAY_AGAIN_GUARD_MS, REVEAL_FADE_OUT_MS, fractionLeft, nextTickAt, playAgainAllows } from './game/timing';
+import { REVEAL_FADE_OUT_MS, fractionLeft, nextTickAt, playAgainAllows, playAgainArmAt, type KeyDownMark } from './game/timing';
 import { HolePreview } from './ui/HoleMap';
 import { VIEW_FLAGS } from './ui/flags';
 import { Minimap, PerspectiveView } from './ui/PlayView';
@@ -326,7 +326,6 @@ function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
   // Should-fix 3 (loop 2): during a flight the note is centred between the sheet's content top and the bottom of the
   // (faded) kicker row, so no blank line is left between "Playing the shot…" and the prompt. One layout read when
   // the flight starts, never in the frame loop.
-  const kickerRowRef = useRef<HTMLDivElement>(null);
   const minimapRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const hitRef = useRef<HTMLButtonElement>(null);
@@ -352,23 +351,6 @@ function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
     motionRef.current = motionOn;
   });
   useQuestionClock(ui.clockStart, sessionLimitMs(ui), dispatch, motionRef);
-  // Measured while nothing moves (a timer after a resting render), never in the submit frame, which must stay cheap
-  // (§3.8); the flight render only applies the cached value.
-  const flightNoteTop = useRef<number | null>(null);
-  useEffect(() => {
-    if (flying) return;
-    const id = window.setTimeout(() => {
-      const sheet = sheetRef.current;
-      const row = kickerRowRef.current;
-      if (!sheet || !row) return;
-      const top = parseFloat(getComputedStyle(sheet).paddingTop) || 0;
-      const bottom = row.getBoundingClientRect().bottom - (sheet.getBoundingClientRect().top + sheet.clientTop);
-      // Centred in that span (exactly, for a one-line result), but never more than 12 px below the content top, so it
-      // still overlaps the shot-result line it replaces and leaves no gap at the sheet top (M1 AC85).
-      flightNoteTop.current = top + Math.max(0, Math.min(12, (bottom - top - 18) / 2));
-    }, 50);
-    return () => clearTimeout(id);
-  });
   const timer = timerDisplay(ui, now());
 
   // Focus (§7.7). The app's own focus calls are flagged, so they never count as a user focus (§7.5 trigger 3).
@@ -588,6 +570,22 @@ function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
   }
   // M2 compact (§3.2): answer-error and last-shot take shot-result's line; shot-result is then visually hidden.
   const resultCovered = compact && (ui.emptyError || lastShot !== null);
+  // Should-fix 3: the resting shot-result's in-flow height, kept on the sheet as --sr-h. Measured only in a resting
+  // render with no reveal up (never the submit or landing frame) and only when the shot-result line can have changed.
+  // In flight the faded shot-result leaves the flow and that space moves below the prompt, so the note sits right
+  // above the prompt while the input and Hit stay put.
+  const srMessage = shown.lastShot?.message ?? '';
+  const resting = !flying && !revealUp;
+  useLayoutEffect(() => {
+    if (!resting) return;
+    const sheet = sheetRef.current;
+    const sr = sheet?.querySelector<HTMLElement>('[data-testid="shot-result"]');
+    if (!sheet || !sr) return;
+    const cs = getComputedStyle(sr);
+    // Out of the flow already (compact: covered by answer-error or last-shot): nothing to keep.
+    const h = cs.position === 'absolute' ? 0 : sr.offsetHeight + (parseFloat(cs.marginBottom) || 0);
+    sheet.style.setProperty('--sr-h', `${h}px`);
+  }, [resting, srMessage, resultCovered, W, H]);
   let valueText = `${shown.remaining} yds to pin`;
   if (shown.holed) valueText = 'Holed';
   else if (shown.pickedUp) valueText = `Picked up, ${shown.remaining} yds to pin`;
@@ -712,16 +710,14 @@ function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
           </div>
         )}
 
-        <section className="play-sheet" data-testid="play-sheet" aria-label="Your shot" ref={sheetRef}>
+        {/* Loop-2 critic should-fix 3: while "Playing the shot…" shows, the faded shot-result leaves the flow (text and
+            live region untouched), so the note sits over the faded kicker row right above the prompt, on every stroke. */}
+        <section className={`play-sheet${flying && motionOn ? ' in-flight' : ''}`} data-testid="play-sheet" aria-label="Your shot" ref={sheetRef}>
           {flying && motionOn && (
             <p
               className="flight-note"
               data-testid="flight-note"
               aria-hidden="true"
-              ref={(el) => {
-                // Applied when the note mounts (commit, no layout read, no extra render).
-                if (el && flightNoteTop.current !== null) el.style.top = `${flightNoteTop.current}px`;
-              }}
             >
               Playing the shot…
             </p>
@@ -743,7 +739,7 @@ function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
             <ResultPanel game={shown} againRef={againRef} onAgain={() => dispatch({ type: 'reset', now: now() })} />
           ) : (
             <section className="question-card" data-testid="question-card" aria-labelledby="question-kicker">
-              <div className="kicker-row" ref={kickerRowRef}>
+              <div className="kicker-row">
                 <h2 id="question-kicker" className={`question-kicker${stale}`} data-testid="question-kicker">
                   {kickerText(shown)}
                 </h2>
@@ -983,21 +979,32 @@ function ResultPanel({
 }) {
   const score = scoreFor(game.strokes, game.pickedUp);
   const note = resultNote(game.correct, game.answered, game.strokes);
-  // M2 loop 2 (critic must-fix 1): Play again ignores every activation for PLAY_AGAIN_GUARD_MS after the result
-  // appears, and a key activation counts only if that key went down fresh (no auto-repeat) after the guard, so
-  // Enter mashed or held through the final shot never wipes the scorecard (`playAgainAllows`).
+  // M2 loop 2 (critic must-fix 1, should-fix 2): Play again ignores every activation for PLAY_AGAIN_GUARD_MS after
+  // the result appears, and a key activation counts only after PLAY_AGAIN_QUIET_MS of keyboard quiet (no keydown,
+  // repeats included) and only from a fresh keydown, so Enter mashed or held through the final shot never wipes the
+  // scorecard (`playAgainAllows`). Until armed the button is aria-disabled and looks inactive; a keydown disarms it
+  // again until the keyboard has been quiet for PLAY_AGAIN_QUIET_MS.
   const [armed, setArmed] = useState(false);
   const resultAt = useRef(now());
-  const freshKeyDownAt = useRef<number | null>(null);
+  const keys = useRef<{ last: KeyDownMark | null; prevAt: number | null }>({ last: null, prevAt: null });
   useEffect(() => {
     resultAt.current = now();
-    const id = setTimeout(() => setArmed(true), PLAY_AGAIN_GUARD_MS);
+    let id = 0;
+    const arm = () => {
+      window.clearTimeout(id);
+      const wait = playAgainArmAt(resultAt.current, keys.current.last?.at ?? null) - now();
+      if (wait <= 0) setArmed(true);
+      else id = window.setTimeout(arm, wait);
+    };
+    arm();
     const onDown = (e: KeyboardEvent) => {
-      if (!e.repeat) freshKeyDownAt.current = now();
+      keys.current = { last: { at: now(), repeat: e.repeat }, prevAt: keys.current.last?.at ?? null };
+      setArmed(false);
+      arm();
     };
     document.addEventListener('keydown', onDown, true);
     return () => {
-      clearTimeout(id);
+      window.clearTimeout(id);
       document.removeEventListener('keydown', onDown, true);
     };
   }, []);
@@ -1061,11 +1068,13 @@ function ResultPanel({
         className="cta again"
         data-testid="play-again"
         data-armed={armed ? 'true' : 'false'}
+        aria-disabled={armed ? undefined : 'true'}
         ref={againRef}
         onClick={(e) => {
           // A click with detail 0 comes from the keyboard (Enter or Space on the focused button).
           const keyboard = e.detail === 0;
-          if (playAgainAllows({ resultAt: resultAt.current, now: now(), keyboard, freshKeyDownAt: freshKeyDownAt.current })) onAgain();
+          const k = keys.current;
+          if (playAgainAllows({ resultAt: resultAt.current, now: now(), keyboard, key: k.last, prevKeyDownAt: k.prevAt })) onAgain();
         }}
       >
         Play again

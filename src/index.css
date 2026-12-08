@@ -662,6 +662,32 @@ ul {
   margin-bottom: 8px;
 }
 
+/* Should-fix 3 (loop-2 critic): in flight the faded shot-result is out of the flow, so the note (over the faded kicker
+   row) sits right above the prompt on every stroke; its text and live region are untouched. */
+.play-sheet.in-flight .shot-result {
+  position: absolute;
+  top: 12px;
+  left: 16px;
+  right: 16px;
+  margin: 0;
+  pointer-events: none;
+}
+
+.layout-compact .play-sheet.in-flight .shot-result {
+  top: 8px;
+  left: 12px;
+  right: 12px;
+}
+
+/* The freed line(s) go between the prompt and the input row, so the sheet keeps its height and nothing below moves. */
+.play-sheet.in-flight .input-row {
+  margin-top: calc(10px + var(--sr-h, 0px));
+}
+
+.layout-compact .play-sheet.in-flight .input-row {
+  margin-top: calc(6px + var(--sr-h, 0px));
+}
+
 /* During flight the last stroke's text and the kicker fade out; their text is untouched (§8.1). */
 .is-stale {
   opacity: 0;
@@ -1175,6 +1201,17 @@ ul {
   min-height: 56px;
   font-family: var(--font-display);
   font-size: 21px;
+}
+
+/* Loop-2 critic should-fix 2: until armed (1 s guard, then 400 ms of keyboard quiet) Play again is aria-disabled and
+   reads as inactive: an unlit outline (lamp text on the sheet, 7.69:1), not a greyed button. It lights when armed. */
+.hole-result .again[aria-disabled='true'] {
+  background: transparent;
+  color: var(--lamp);
+  border: 2px dashed var(--lamp-lo);
+  box-shadow: none;
+  cursor: default;
+  transform: none;
 }
 
 /* ------------------------------------------------------------------ map text and motion */

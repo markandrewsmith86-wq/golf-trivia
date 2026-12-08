@@ -259,6 +259,7 @@ describe('play screen (§7.2–§7.6), reduced motion', () => {
     // Post-M1 fix, tightened in M2 loop 2 (critic must-fix 1): presses straight after the final putt never wipe
     // the result: not a click, not a mashed Enter, and not a held Enter's auto-repeat once the guard is over.
     expect(attr('play-again', 'data-armed')).toBe('false');
+    expect(attr('play-again', 'aria-disabled')).toBe('true');
     fireEvent.click(byId('play-again'));
     expect(byId('hole-result')).toBeTruthy();
     await user.keyboard('{Enter}');
@@ -272,6 +273,14 @@ describe('play screen (§7.2–§7.6), reduced motion', () => {
     fireEvent.click(byId('play-again'), { detail: 0 });
     expect(byId('hole-result')).toBeTruthy();
     expect(attr('stroke-count', 'data-strokes')).toBe('3');
+    // Should-fix 2: that keydown disarmed it again; a fresh Enter right after it is ignored too.
+    expect(attr('play-again', 'data-armed')).toBe('false');
+    expect(attr('play-again', 'aria-disabled')).toBe('true');
+    await user.keyboard('{Enter}');
+    expect(byId('hole-result')).toBeTruthy();
+    // After 400 ms of keyboard quiet it re-arms, and one Enter restarts.
+    await waitFor(() => expect(attr('play-again', 'data-armed')).toBe('true'), { timeout: 2000 });
+    expect(byId('play-again').hasAttribute('aria-disabled')).toBe(false);
 
     await user.keyboard('{Enter}');
     expect(attr('distance-to-pin', 'data-yards')).toBe('440');

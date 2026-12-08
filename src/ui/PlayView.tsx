@@ -102,12 +102,28 @@ export function PerspectiveView(props: ViewProps) {
   const lastIdle = useRef(-Infinity);
   const measured = useRef<{ reveal: { id: number; rect: Rect } | null; sheet: { id: number; top: number } | null }>({ reveal: null, sheet: null });
   const propsRef = useRef(props);
+  const paintRef = useRef<(t: number, measure?: boolean) => void>(() => {});
+  // Loop-2 critic should-fix 5: the newly mounted reveal is measured by a ResizeObserver, which the browser calls
+  // after its own layout and before it paints, so the landing render forces no extra layout. Until then the canvas
+  // and overlays keep the previous frame (never shown: the observer repaints in the same frame).
+  const revealObs = useRef<{ id: number; ro: ResizeObserver } | null>(null);
+  useEffect(
+    () => () => {
+      revealObs.current?.ro.disconnect();
+      revealObs.current = null;
+    },
+    [],
+  );
 
   // The scene hook and perf log (§3.12, §3.8).
   useEffect(() => {
     const w = window as HookWindow;
     if (VIEW_FLAGS.scene) {
-      w.__longShotScene = () => lastScene.current;
+      w.__longShotScene = () => {
+        // A test may read between the landing render and the observer's callback: measure and paint now.
+        if (revealObs.current) paintRef.current(now(), true);
+        return lastScene.current;
+      };
       w.__longShotColours = () => {
         const r = rendererRef.current;
         return r ? { colours: [...r.colours], alphas: [...r.alphas] } : null;
@@ -143,16 +159,32 @@ export function PerspectiveView(props: ViewProps) {
     warm.draw(sceneAt({ ...base, phase: 'landed', remaining: 209, flight: null }), p.L);
   }, []);
 
-  /** Compute the scene at `t` and paint it (canvas if changed, overlays always). */
-  const paint = (t: number) => {
+  /**
+   * Compute the scene at `t` and paint it (canvas if changed, overlays always). `measure`: the panel may be measured
+   * now (a layout read) — true from the ResizeObserver, the scene hook, and where ResizeObserver is missing.
+   */
+  const paint = (t: number, measure = typeof ResizeObserver === 'undefined') => {
     const p = propsRef.current;
     const m = measured.current;
     // Reveal rect: measured once per reveal (layout read outside the frame loop's steady state).
     let reveal: Rect | null = null;
     // The panel is a later sibling, so its ref may not be attached yet in this layout effect; its DOM node is.
     const panel = p.revealUp ? (p.panelRef.current ?? document.querySelector<HTMLElement>('[data-testid="reveal-card"]')) : null;
+    const obs = revealObs.current;
+    if (obs && (!panel || obs.id !== p.flightId || measure)) {
+      obs.ro.disconnect();
+      revealObs.current = null;
+    }
     if (panel) {
       if (!m.reveal || m.reveal.id !== p.flightId) {
+        if (!measure) {
+          if (!revealObs.current) {
+            const ro = new ResizeObserver(() => paintRef.current(now(), true));
+            revealObs.current = { id: p.flightId, ro };
+            ro.observe(panel);
+          }
+          return;
+        }
         // Layout size, not the transformed box: the motion-on fade-in starts at scale(0.97) about the centre.
         const b = panel.getBoundingClientRect();
         const w = panel.offsetWidth;
@@ -266,6 +298,7 @@ export function PerspectiveView(props: ViewProps) {
   // Paint after every render (before the browser paints), so DOM and canvas always agree.
   useLayoutEffect(() => {
     propsRef.current = props;
+    paintRef.current = paint;
     paint(now());
   });
 
