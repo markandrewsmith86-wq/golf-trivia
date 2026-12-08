@@ -6,8 +6,6 @@ import { test, expect, type Page } from '@playwright/test';
 import { questionById, tid, type Step } from './support';
 import { BIRDIE, BOGEY, PAR, ROUTE_72, SIZES, dismissReveal, land, open, start, submit } from './m2-support';
 
-const norm = (s: string) => ` ${s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
-
 /** The questions a route shows, in order (discovered by playing it once with reduced motion). */
 async function discover(page: Page, weather: string, steps: Step[]): Promise<string[]> {
   await start(page, { weather });
@@ -27,7 +25,7 @@ async function arm(page: Page, nextId: string) {
   const q = questionById(nextId);
   const terms = [q.prompt, q.id, ...q.answers.flatMap((a) => [a.text, ...a.aliases])];
   await page.evaluate(({ terms, nextId, prompt }) => {
-    const norm = (s: string) => ` ${s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
+    const norm = (s: string) => ` ${s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
     const snap = () => norm(document.documentElement.outerHTML + ' ' + document.title);
     const before = snap();
     // Exempt: a string already legitimately in the DOM before the submit (§4). The id and prompt never are.
