@@ -6,7 +6,7 @@ Each milestone runs the gauntlet loop: game-designer → engineer → playtester
 |---|-----------|--------|
 | M1 | Core loop (local, no backend) | **Approved by owner 2026-12-08** |
 | M2 | Perspective view, weather, anti-cheat | **Approved by owner 2026-12-08** |
-| M3 | Question modes and answer matching | Not started |
+| M3 | Question modes and answer matching | Spec v1 written (specs/M3.md); content next |
 | M4 | Daily round and live rarity | Not started |
 | M5 | Scorecard, share card, monetisation stub, consent | Not started |
 
@@ -19,7 +19,7 @@ One hard-coded hole, clubs, rarity tiers from seeded fake answer counts, hazards
 **Exit:** screenshots at start, mid-flight and landing; 60fps on a mid-range phone profile in Playwright; reduced-motion setting skips the animation.
 
 ## M3 Question modes and answer matching
-General Knowledge and Ireland modes, 60 checked prompts each, deterministic matching (case, accents, synonyms, fuzzy).
+General Knowledge and Ireland modes, 60 checked prompts each, deterministic matching (case, accents, synonyms, fuzzy). Owner rule (2026-12-08): close typos are accepted with no "did you mean" prompt; the reveal shows "Accepted as <answer>"; a corrected answer scores exactly like the right spelling. Spec: specs/M3.md.
 **Exit:** matching tests on 200 sample inputs at 98%+ accuracy; no draft questions reachable in play.
 
 ## M4 Daily round and live rarity
@@ -57,3 +57,4 @@ Emoji share card with no spoilers (an untimed round is marked as untimed on the 
 - 2026-12-08 · M2 post-pass · AC32 recalibrated as the critic specified. 5/5 in a row NOT reached on this host (best 4/5, final 2/5). Each failure is a single-frame host stall (CPU steal × the 4× throttle); a trace shows an empty long task. Taken to the owner: accept on evidence, or re-run on a quieter machine. Playable artifact republished as the M2 build. **M2 status:** awaiting owner "approved".
 
 - 2026-12-08 · M2 · OWNER APPROVED M2. AC32 accepted on the host-stall evidence (owner approved the build as it stands).
+- 2026-12-08 · M3 loop 1 · designer: specs/M3.md v1 (63 criteria): mode picker (General Knowledge / Ireland) before Tee off; date-seeded draws (FNV-1a + mulberry32, 9 main with distinct families + 4 bunker); verified-only generated bank (drafts never bundled); content schema with sources, complete closed sets, template counts, aliases, rejects, strengthened AC87, no branding; matching = normalisation + decoys + OSA fuzzy (0/1/2 by length 1–4/5–8/9+, first-letter, fragment and decoy guards), `Accepted as` reveal, identical scoring; 200-input accuracy set (≥ 196, zero false accepts on wrong answers); carry-overs: compact short line, tablet layout, long-drive lift cap and 60% shadow. Seven owner questions open. Next: content-writer writes the content and the sample set.
