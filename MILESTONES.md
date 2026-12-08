@@ -5,7 +5,7 @@ Each milestone runs the gauntlet loop: game-designer → engineer → playtester
 | # | Milestone | Status |
 |---|-----------|--------|
 | M1 | Core loop (local, no backend) | **Approved by owner 2026-12-08** |
-| M2 | Perspective view, weather, anti-cheat | **Spec v1 (loop 1)** |
+| M2 | Perspective view, weather, anti-cheat | **Approved by owner 2026-12-08** |
 | M3 | Question modes and answer matching | Not started |
 | M4 | Daily round and live rarity | Not started |
 | M5 | Scorecard, share card, monetisation stub, consent | Not started |
@@ -55,3 +55,5 @@ Emoji share card with no spoilers (an untimed round is marked as untimed on the 
 - M3 carry-overs (designer): compact `shot-result` ellipsis (M2 critic SF6); tablet layout; long-drive shadow and apex (SF7: conflicts with §3.1's 30% shadow cap and §3.6's fixed apex projection).
 
 - 2026-12-08 · M2 post-pass · AC32 recalibrated as the critic specified. 5/5 in a row NOT reached on this host (best 4/5, final 2/5). Each failure is a single-frame host stall (CPU steal × the 4× throttle); a trace shows an empty long task. Taken to the owner: accept on evidence, or re-run on a quieter machine. Playable artifact republished as the M2 build. **M2 status:** awaiting owner "approved".
+
+- 2026-12-08 · M2 · OWNER APPROVED M2. AC32 accepted on the host-stall evidence (owner approved the build as it stands).
