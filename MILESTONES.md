@@ -4,7 +4,7 @@ Each milestone runs the gauntlet loop: game-designer → engineer → playtester
 
 | # | Milestone | Status |
 |---|-----------|--------|
-| M1 | Core loop (local, no backend) | Passed (loop 5), awaiting owner approval |
+| M1 | Core loop (local, no backend) | **Approved by owner 2026-12-08** |
 | M2 | Hole art and ball flight | Not started |
 | M3 | Question modes and answer matching | Not started |
 | M4 | Daily round and live rarity | Not started |
