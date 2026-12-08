@@ -7,6 +7,7 @@
 import { animationPlan, type AnimKind } from '../game/anim';
 import { lastShotText } from '../game/display';
 import { initialState, isOver, restart, submitAnswer, timeoutAnswer, type GameState } from '../game/engine';
+import { CALM, type Weather } from '../game/weather';
 import {
   questionLimitMs,
   announceText,
@@ -64,10 +65,19 @@ export interface UiState {
   stoppedShot: number;
   /** Bumped when focus should go to the input (or Play again at hole end). */
   focusTick: number;
+  /** (M2 §3.6) When the current flight started (the submit render), performance.now; null when not flying. */
+  flightAt: number | null;
+  /** (M2 §3.5) When the shown state landed (the landing render), for the end-of-hole shot. */
+  landedAt: number | null;
+  /**
+   * (M2 §5 C4) `question-announce` holds the shown prompt: set in the render where the question appears while
+   * focus already is (and stays) in the input; cleared at the next submit or timeout, Tee off and Play again.
+   */
+  announce: boolean;
 }
 
 export type Action =
-  | { type: 'start'; timed: boolean; now: number }
+  | { type: 'start'; timed: boolean; now: number; weather?: Weather }
   | { type: 'reset'; now: number }
   | { type: 'input'; value: string }
   | { type: 'submit'; motionOn: boolean; now: number }
@@ -78,11 +88,11 @@ export type Action =
    * 300 ms guard is kept (the text lands natively) and dismisses when the guard ends; every other trigger
    * is ignored during the guard.
    */
-  | { type: 'dismiss'; now: number; focus: boolean; text?: boolean }
+  | { type: 'dismiss'; now: number; focus: boolean; text?: boolean; announce?: boolean }
   | { type: 'arm'; now: number }
   | { type: 'pin'; now: number }
   | { type: 'page'; now: number; hidden?: boolean; blurred?: boolean }
-  | { type: 'revealExpire'; now: number }
+  | { type: 'revealExpire'; now: number; announce?: boolean }
   | { type: 'revealHover'; on: boolean; now: number }
   | { type: 'revealFocus'; on: boolean; now: number };
 
@@ -120,6 +130,9 @@ export function freshSession(
     stoppedLeftMs: null,
     stoppedShot: 0,
     focusTick,
+    flightAt: null,
+    landedAt: screen === 'play' ? now : null,
+    announce: false,
   };
 }
 
@@ -181,6 +194,8 @@ function play(ui: UiState, next: GameState, motionOn: boolean, now: number, time
     revealQueued: false,
     revealPinned: false,
     lastShotShown: false,
+    announce: false,
+    flightAt: now,
   };
   if (plan.landMs === 0) return land(base, now);
   return { ...base, phase: 'flying' };
@@ -205,11 +220,16 @@ function land(ui: UiState, now: number): UiState {
     revealQueued: false,
     revealPinned: false,
     focusTick: ui.focusTick + 1,
+    flightAt: null,
+    landedAt: now,
   };
 }
 
-/** The reveal goes; the next question is shown and its clock starts (§8.1 step 5). */
-function dismiss(ui: UiState, now: number, focus: boolean): UiState {
+/**
+ * The reveal goes; the next question is shown and its clock starts (§8.1 step 5). `announce` (M2 C4): focus
+ * is already in the input and stays there, so `question-announce` reads the new prompt.
+ */
+function dismiss(ui: UiState, now: number, focus: boolean, announce = false): UiState {
   if (!ui.reveal) return ui;
   const showQuestion = !isOver(ui.shown);
   return {
@@ -226,16 +246,20 @@ function dismiss(ui: UiState, now: number, focus: boolean): UiState {
     clockStart: showQuestion && ui.shown.timed ? now : null,
     stoppedLeftMs: null,
     focusTick: focus ? ui.focusTick + 1 : ui.focusTick,
+    announce: showQuestion && announce,
   };
 }
+
+/** (M2 C3) Whether the page is visible and the window focused. */
+const pageActive = (ui: Pick<UiState, 'pageHidden' | 'windowBlurred'>) => !ui.pageHidden && !ui.windowBlurred;
 
 /** Whether the reveal is past its 300 ms guard at `now` (v4.1). */
 const armed = (ui: UiState, now: number) => ui.revealArmed || (ui.revealAt !== null && now - ui.revealAt >= REVEAL_GUARD_MS);
 
 /** A dismiss trigger, through the 300 ms guard (§7.5 Guard, v4.1). */
-function guardedDismiss(ui: UiState, now: number, focus: boolean, text: boolean): UiState {
+function guardedDismiss(ui: UiState, now: number, focus: boolean, text: boolean, announce = false): UiState {
   if (!ui.reveal || ui.phase === 'flying') return ui;
-  if (armed(ui, now)) return dismiss(ui, now, focus);
+  if (armed(ui, now)) return dismiss(ui, now, focus, announce);
   // In the guard: typed text has landed in the input already; the reveal goes when the guard ends.
   return text && !ui.revealQueued ? { ...ui, revealQueued: true } : ui;
 }
@@ -266,7 +290,14 @@ const carryPage = (ui: UiState): PageState => ({ pageHidden: ui.pageHidden, wind
 export function reducer(ui: UiState, action: Action): UiState {
   switch (action.type) {
     case 'start':
-      return freshSession('play', initialState({ timed: action.timed }), action.now, ui.focusTick + 1, 0, carryPage(ui));
+      return freshSession(
+        'play',
+        initialState({ timed: action.timed, weather: action.weather ?? CALM }),
+        action.now,
+        ui.focusTick + 1,
+        0,
+        carryPage(ui),
+      );
     case 'reset':
       return freshSession('play', restart(ui.game), action.now, ui.focusTick + 1, ui.flightId + 1, carryPage(ui));
     case 'input':
@@ -275,7 +306,8 @@ export function reducer(ui: UiState, action: Action): UiState {
     case 'submit': {
       if (ui.phase === 'flying') return ui; // input lock (§8.1)
       // Enter/Hit only dismisses (§7.5 trigger 6), and not during the 300 ms guard (v4.1).
-      if (ui.reveal) return guardedDismiss(ui, action.now, true, false);
+      // Enter or Hit with focus in the input: the new prompt is announced (M2 C4).
+      if (ui.reveal) return guardedDismiss(ui, action.now, true, false, true);
       // At 20000 ms the timeout wins, even if the timer callback has not run yet (§3.6 rule 3).
       const elapsed = clockElapsed(ui, action.now);
       if (elapsed !== null && elapsed >= limitOf(ui.game)) return timeout(ui, action.motionOn, action.now);
@@ -289,10 +321,13 @@ export function reducer(ui: UiState, action: Action): UiState {
       if (ui.phase !== 'flying' || action.flightId !== ui.flightId) return ui;
       return land(ui, action.now);
     case 'dismiss':
-      return guardedDismiss(ui, action.now, action.focus, action.text === true);
+      // Typing and text events always count as focus already in the input (M2 C4).
+      return guardedDismiss(ui, action.now, action.focus, action.text === true, action.announce ?? action.text === true);
     case 'arm': {
       if (!ui.reveal || ui.phase === 'flying' || ui.revealArmed || !armed(ui, action.now)) return ui;
-      return ui.revealQueued ? dismiss(ui, action.now, true) : { ...ui, revealArmed: true };
+      // M2 C3: a dismissal deferred by the guard waits until the page is visible and the window focused.
+      if (ui.revealQueued && pageActive(ui)) return dismiss(ui, action.now, true, true);
+      return { ...ui, revealArmed: true };
     }
     case 'pin':
       // Timed rounds only; a second tap does nothing (no toggle). Untimed: nothing to pin (§7.5 Pin).
@@ -303,12 +338,17 @@ export function reducer(ui: UiState, action: Action): UiState {
       if (action.hidden !== undefined) next.pageHidden = action.hidden;
       if (action.blurred !== undefined) next.windowBlurred = action.blurred;
       if ((next.pageHidden ?? ui.pageHidden) === ui.pageHidden && (next.windowBlurred ?? ui.windowBlurred) === ui.windowBlurred) return ui;
-      return withCauses(ui, next, action.now);
+      const after = withCauses(ui, next, action.now);
+      // M2 C3: the player had typed during the guard ("go"): the deferred dismissal runs once visible and focused.
+      if (after.reveal && after.phase !== 'flying' && after.revealQueued && after.revealArmed && pageActive(after)) {
+        return dismiss(after, action.now, true, true);
+      }
+      return after;
     }
     case 'revealExpire': {
       const deadline = revealDeadlineOf(ui);
       if (deadline === null || action.now < deadline) return ui;
-      return dismiss(ui, action.now, true);
+      return dismiss(ui, action.now, true, action.announce === true);
     }
     case 'revealHover':
       if (!ui.reveal || ui.revealHover === action.on) return ui;

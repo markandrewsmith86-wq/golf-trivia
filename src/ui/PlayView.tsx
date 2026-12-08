@@ -1,0 +1,318 @@
+/**
+ * The behind-the-ball perspective view (specs/M2.md §3): `hole-progress` with the `hole-view` canvas and
+ * its DOM overlays (`yard-sign` ×4, `ball-marker`, `ball-tag`, `yardage-counter`), plus the `minimap` strip.
+ *
+ * React renders the elements; `paint(now)` computes the scene (pure, view.ts), redraws the canvas only when
+ * the scene changed, and moves the overlays with `transform` (no layout reads in the frame loop). A frame
+ * loop runs while something moves: flights, effects, the end-of-hole shot, and motion-on idle effects at
+ * ≤ 15 fps. With motion off the canvas is redrawn only on a state change.
+ */
+import { memo, useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react';
+import type { AnimKind } from '../game/anim';
+import { isMissKind } from '../game/anim';
+import type { Weather } from '../game/weather';
+import { VIEW_FLAGS } from './flags';
+import { createRenderer, type CanvasLike, type Renderer } from './renderer';
+import {
+  END_SHOT_MS,
+  HOLE_YARDS,
+  SIGN_LABEL,
+  SIGN_YARDS,
+  minimapRect,
+  minimapY,
+  sceneAt,
+  type Lie,
+  type Rect,
+  type Scene,
+  type SceneFlight,
+  type ViewLayout,
+} from './view';
+
+const now = () => performance.now();
+
+interface PerfLog {
+  frames: { t: number; drawMs: number }[];
+  redraws: number;
+}
+type HookWindow = Window & { __longShotScene?: () => Scene | null; __longShotPerf?: PerfLog };
+
+const IDLE_FRAME_MS = 70; // ≤ 15 fps for idle effects (§3.8)
+
+export interface ViewProps {
+  L: ViewLayout;
+  weather: Weather;
+  phase: 'idle' | 'flying' | 'landed';
+  animKind?: AnimKind;
+  motionOn: boolean;
+  remaining: number;
+  lie: Lie;
+  holed: boolean;
+  pickedUp: boolean;
+  /** The stroke in flight (remaining before/after, moved), when the phase is flying. */
+  flight: { from: number; to: number; moved: number; at: number } | null;
+  flightId: number;
+  /** When the current state landed (performance.now), for the end-of-hole shot. */
+  landedAt: number | null;
+  /** Remaining yards when the last stroke started (the end-of-hole shot eases from there). */
+  lastFrom: number | null;
+  /** Minimap trace until the next submit. */
+  trace: { from: number; to: number } | null;
+  /** The reveal panel while up (measured once per reveal), and the finished sheet (measured once at hole end). */
+  panelRef: RefObject<HTMLElement | null>;
+  revealUp: boolean;
+  sheetRef: RefObject<HTMLElement | null>;
+  minimapRef: RefObject<HTMLDivElement | null>;
+  valueText: string;
+  progress: number;
+}
+
+const px = (v: number) => `${Math.round(v * 100) / 100}px`;
+
+/** Is this jsdom (no canvas)? Skip creating a 2D context there. */
+const NO_CANVAS = typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent);
+
+export function PerspectiveView(props: ViewProps) {
+  const { L, phase, animKind, motionOn, holed, remaining } = props;
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const rendererRef = useRef<Renderer | null>(null);
+  const signRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const markerRef = useRef<HTMLDivElement>(null);
+  const tagRef = useRef<HTMLDivElement>(null);
+  const counterRef = useRef<HTMLDivElement>(null);
+  const lastKey = useRef('');
+  const lastScene = useRef<Scene | null>(null);
+  const lastIdle = useRef(-Infinity);
+  const measured = useRef<{ reveal: { id: number; rect: Rect } | null; sheet: { id: number; top: number } | null }>({ reveal: null, sheet: null });
+  const propsRef = useRef(props);
+
+  // The scene hook and perf log (§3.12, §3.8).
+  useEffect(() => {
+    const w = window as HookWindow;
+    if (VIEW_FLAGS.scene) w.__longShotScene = () => lastScene.current;
+    if (VIEW_FLAGS.perf && !w.__longShotPerf) w.__longShotPerf = { frames: [], redraws: 0 };
+    return () => {
+      if (VIEW_FLAGS.scene) delete w.__longShotScene;
+    };
+  }, []);
+
+  /** Compute the scene at `t` and paint it (canvas if changed, overlays always). */
+  const paint = (t: number) => {
+    const p = propsRef.current;
+    const m = measured.current;
+    // Reveal rect: measured once per reveal (layout read outside the frame loop's steady state).
+    let reveal: Rect | null = null;
+    if (p.revealUp && p.panelRef.current) {
+      if (!m.reveal || m.reveal.id !== p.flightId) {
+        const b = p.panelRef.current.getBoundingClientRect();
+        m.reveal = { id: p.flightId, rect: { x: b.left, y: b.top, w: b.width, h: b.height } };
+      }
+      reveal = m.reveal.rect;
+    }
+    let endShot: { sheetTop: number; t: number; fromCamera: number } | null = null;
+    if ((p.holed || p.pickedUp) && p.phase !== 'flying') {
+      if (!m.sheet || m.sheet.id !== p.flightId) {
+        const top = p.sheetRef.current ? p.sheetRef.current.getBoundingClientRect().top : p.L.bandBottom;
+        m.sheet = { id: p.flightId, top };
+      }
+      const from = p.lastFrom ?? p.remaining;
+      endShot = { sheetTop: m.sheet.top, t: p.landedAt === null ? END_SHOT_MS : t - p.landedAt, fromCamera: HOLE_YARDS - from };
+    }
+    let flight: SceneFlight | null = null;
+    if (p.phase === 'flying' && p.flight && p.animKind) {
+      flight = { kind: p.animKind, from: p.flight.from, to: p.flight.to, moved: p.flight.moved, t: t - p.flight.at };
+    }
+    const scene = sceneAt({
+      L: p.L,
+      weather: p.weather,
+      phase: p.phase,
+      motionOn: p.motionOn,
+      remaining: p.remaining,
+      lie: p.lie,
+      holed: p.holed,
+      pickedUp: p.pickedUp,
+      flight,
+      endShot,
+      reveal,
+      trace: p.trace,
+      now: t,
+    });
+    lastScene.current = scene;
+
+    // Canvas: only when the drawn scene changed.
+    const key = JSON.stringify([scene.cameraYds, scene.ball, scene.trail, scene.signs.map((s) => [s.a, s.postDrawn]), scene.flag, scene.liePatch, scene.wind, scene.fx, scene.state, p.L.W, p.L.H]);
+    if (key !== lastKey.current) {
+      lastKey.current = key;
+      const canvas = canvasRef.current;
+      if (canvas && !rendererRef.current && !NO_CANVAS) {
+        rendererRef.current = createRenderer(canvas as unknown as CanvasLike, (w, h) => {
+          const c = document.createElement('canvas');
+          c.width = w;
+          c.height = h;
+          return c as unknown as CanvasLike;
+        });
+      }
+      const t0 = now();
+      rendererRef.current?.draw(scene, p.L);
+      const drawMs = now() - t0;
+      const perf = (window as HookWindow).__longShotPerf;
+      if (perf) {
+        perf.redraws++;
+        if (perf.frames.length < 20000) perf.frames.push({ t: t0, drawMs });
+      }
+    }
+
+    // Overlays, by transform only.
+    const x0 = p.L.x0;
+    scene.signs.forEach((s, i) => {
+      const el = signRefs.current[i];
+      if (!el) return;
+      el.style.transform = `translate(${px(s.rect.x - x0)}, ${px(s.rect.y)})`;
+      el.style.width = px(s.rect.w);
+      el.style.height = px(s.rect.h);
+      el.style.fontSize = px(s.fontPx);
+      el.style.visibility = s.visible ? 'visible' : 'hidden';
+      el.dataset.visible = s.visible ? 'true' : 'false';
+    });
+    const marker = markerRef.current;
+    if (marker) {
+      marker.style.transform = `translate(${px(scene.ball.x - x0 - 5)}, ${px(scene.ball.y - 5)})`;
+      marker.style.visibility = p.phase === 'flying' || p.holed ? 'hidden' : 'visible';
+    }
+    const tag = tagRef.current;
+    if (tag && scene.tag) tag.style.transform = `translate(${px(scene.tag.x - x0)}, ${px(scene.tag.y)})`;
+    const counter = counterRef.current;
+    if (counter && scene.counter) {
+      counter.style.transform = `translate(${px(scene.counter.rect.x - x0)}, ${px(scene.counter.rect.y)})`;
+      const text = `+${scene.counter.value} yds`;
+      if (counter.textContent !== text) counter.textContent = text;
+    }
+    const mm = p.minimapRef.current;
+    if (mm) {
+      const top = minimapRect(p.L).y;
+      const dot = mm.querySelector<HTMLElement>('[data-mm="dot"]');
+      if (dot) dot.style.transform = `translate(0, ${px(scene.minimap.ballY - top)})`;
+      const trace = mm.querySelector<SVGLineElement>('[data-mm="trace"]');
+      if (trace) {
+        if (scene.minimap.trace) {
+          trace.setAttribute('y1', String(scene.minimap.trace.fromY - top));
+          trace.setAttribute('y2', String(scene.minimap.trace.toY - top));
+          trace.style.display = '';
+        } else {
+          trace.style.display = 'none';
+        }
+      }
+    }
+  };
+
+  // Paint after every render (before the browser paints), so DOM and canvas always agree.
+  useLayoutEffect(() => {
+    propsRef.current = props;
+    paint(now());
+  });
+
+  // The frame loop: flights, effects and the end-of-hole shot every frame; idle effects at ≤ 15 fps.
+  const ending = (props.holed || props.pickedUp) && phase !== 'flying' && motionOn;
+  const animating = phase === 'flying' && motionOn;
+  useEffect(() => {
+    if (!motionOn && !animating) return;
+    let frame = requestAnimationFrame(function tick() {
+      const t = now();
+      const p = propsRef.current;
+      const endT = p.landedAt === null ? Infinity : t - p.landedAt;
+      const busy = (p.phase === 'flying' && p.motionOn) || ((p.holed || p.pickedUp) && p.motionOn && endT <= END_SHOT_MS + 32);
+      if (busy || t - lastIdle.current >= IDLE_FRAME_MS) {
+        if (!busy) lastIdle.current = t;
+        paint(t);
+      }
+      frame = requestAnimationFrame(tick);
+    });
+    return () => cancelAnimationFrame(frame);
+    // paint reads the latest props through propsRef.
+  }, [motionOn, animating, ending, props.flightId]);
+
+  const showCounter = phase === 'flying' && motionOn && animKind !== undefined && !isMissKind(animKind);
+  return (
+    <div
+      className={`hole-progress${motionOn ? ' motion-on' : ''}`}
+      data-testid="hole-progress"
+      role="progressbar"
+      aria-label="Hole progress"
+      aria-valuemin={0}
+      aria-valuemax={HOLE_YARDS}
+      aria-valuenow={props.progress}
+      aria-valuetext={props.valueText}
+      data-state={phase}
+      data-anim-kind={animKind}
+    >
+      <canvas
+        ref={canvasRef}
+        className="hole-view"
+        data-testid="hole-view"
+        aria-hidden="true"
+        data-art-px="3"
+        data-mode={L.mode}
+        width={L.storeW}
+        height={L.storeH}
+        style={{ width: L.Wc, height: L.H }}
+      />
+      <div className="view-overlays" aria-hidden="true">
+        {SIGN_YARDS.map((y, i) => (
+          <div
+            key={y}
+            ref={(el) => {
+              signRefs.current[i] = el;
+            }}
+            className="yard-sign"
+            data-testid="yard-sign"
+            data-yards={y}
+            data-visible="false"
+          >
+            {SIGN_LABEL[y]}
+          </div>
+        ))}
+        <div ref={markerRef} className="ball-marker" data-testid="ball-marker" data-yards={holed ? 0 : remaining} data-holed={holed ? 'true' : undefined} />
+        {phase !== 'flying' && (
+          <div ref={tagRef} className="ball-tag" data-testid="ball-tag">
+            {holed ? 'Holed' : `${remaining} yds`}
+          </div>
+        )}
+        {showCounter && <div ref={counterRef} className="yardage-counter" data-testid="yardage-counter" />}
+      </div>
+    </div>
+  );
+}
+
+/** The mini-map strip (§3.9): decorative, aria-hidden; the dot and trace are moved by `paint`. */
+export const Minimap = memo(function Minimap({ L, hidden, mmRef }: { L: ViewLayout; hidden: boolean; mmRef: RefObject<HTMLDivElement | null> }) {
+  const m = minimapRect(L);
+  const y = (r: number) => minimapY(L, r) - m.y;
+  const band = (r0: number, r1: number, cls: string, key: string): ReactNode => (
+    <rect key={key} className={cls} x={4} y={y(r1)} width={12} height={Math.max(1, y(r0) - y(r1))} />
+  );
+  return (
+    <div
+      ref={mmRef}
+      className="minimap"
+      data-testid="minimap"
+      aria-hidden="true"
+      style={{ left: m.x, top: m.y, width: m.w, height: m.h, visibility: hidden ? 'hidden' : 'visible' }}
+    >
+      <svg width={m.w - 4} height={m.h - 4} viewBox={`0 0 ${m.w - 4} ${m.h - 4}`} shapeRendering="crispEdges" focusable="false">
+        <g transform="translate(-2 -2)">
+          {band(31, 440, 'mm-fairway', 'fw')}
+          {band(341, 440, 'mm-rough', 'ro')}
+          <rect className="mm-water" x={2} y={y(272)} width={16} height={2} />
+          {[172, 150, 45, 38].map((r, i) => (
+            <rect key={r} className="mm-sand" x={i % 2 ? 4 : 13} y={y(r) - 1} width={3} height={3} />
+          ))}
+          {band(0, 30, 'mm-green', 'gr')}
+          {[300, 200, 100].map((r) => (
+            <rect key={r} className="mm-tick" x={2} y={y(r)} width={4} height={1} />
+          ))}
+          <line data-mm="trace" className="mm-trace" x1={10} x2={10} y1={0} y2={0} />
+        </g>
+      </svg>
+      <span data-mm="dot" className="mm-dot" />
+    </div>
+  );
+});

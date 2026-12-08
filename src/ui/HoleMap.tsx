@@ -1,7 +1,10 @@
-import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { FLIGHT_MS, counterAt, isMissKind, type AnimKind } from '../game/anim';
-import { BALL_PIXELS, PAL, buildScenery, creekY, lampPost, type Px } from './art';
-import { COUNTER_H, COUNTER_W, TAG_GAP, TAG_H, TAG_W, mapLayout, yAt, type Band, type MapLayout } from './layout';
+/**
+ * The M1 top-down hole map (specs/M1.md §9.4). In M2 it is the start screen's `start-preview`, with its four
+ * `hazard-label` plates (M2 §3.9); the play view is the perspective canvas (PlayView.tsx).
+ */
+import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { BALL_PIXELS, PAL, buildScenery, lampPost, type Px } from './art';
+import { mapLayout, yAt, type Band, type MapLayout } from './layout';
 
 const rects = (px: Px[], keyPrefix: string) =>
   px.map((p, i) => (
@@ -138,307 +141,6 @@ function Flag({ id, L, lit, testIds }: { id: string; L: MapLayout; lit: boolean;
   );
 }
 
-export interface Flight {
-  kind: AnimKind;
-  /** Yards to pin before and after (after = 0 when holed). */
-  from: number;
-  to: number;
-  /** Yards actually moved (the counter's final value). */
-  moved: number;
-  /** Milliseconds since the stroke was played. */
-  t: number;
-}
-
-interface Pose {
-  y: number;
-  lift: number;
-  scale: number;
-  visible: boolean;
-  trail: { y: number; lift: number }[];
-  effects: ReactNode;
-}
-
-const ease3 = (p: number) => 1 - (1 - p) ** 3;
-const clamp01 = (v: number) => Math.min(Math.max(v, 0), 1);
-
-function puff(cx: number, cy: number, q: number, key: string, colours: [string, string]): ReactNode {
-  if (q <= 0 || q >= 1) return null;
-  const parts = [];
-  for (let i = 0; i < 12; i++) {
-    const a = (i / 12) * Math.PI * 2 - Math.PI / 2;
-    const d = 5 + q * (10 + (i % 3) * 4);
-    parts.push(
-      <rect
-        key={`${key}${i}`}
-        x={Math.round(cx + Math.cos(a) * d * 1.3) - 1}
-        y={Math.round(cy + Math.sin(a) * d - q * 5) - 1}
-        width={i % 2 ? 2 : 4}
-        height={i % 2 ? 2 : 4}
-        fill={i % 3 ? colours[0] : colours[1]}
-        opacity={1 - q}
-      />,
-    );
-  }
-  return parts;
-}
-
-const SAND: [string, string] = [PAL.sand, PAL.sandLight];
-
-function pose(L: MapLayout, f: Flight): Pose {
-  const cx = L.cx;
-  const yFrom = yAt(L, f.from);
-  const yTo = yAt(L, f.to);
-  const p = clamp01(f.t / FLIGHT_MS);
-  const none: Pose = { y: yFrom, lift: 0, scale: 1, visible: true, trail: [], effects: null };
-  const travel = (pp: number, height: number) => ({ y: yFrom + (yTo - yFrom) * ease3(pp), lift: height * Math.sin(Math.PI * pp) });
-
-  switch (f.kind) {
-    case 'shot':
-    case 'escape': {
-      const height = f.kind === 'shot' ? 10 : 6;
-      const now = travel(p, height);
-      const settle = f.t > FLIGHT_MS ? 3 * Math.sin(Math.PI * clamp01((f.t - FLIGHT_MS) / 200)) : 0;
-      const trail = p < 1 ? [1, 2, 3, 4].map((i) => travel(clamp01(p - i * 0.045), height)) : [];
-      const scale = f.kind === 'shot' ? 1 + 0.8 * Math.sin(Math.PI * p) : 1 + 0.4 * Math.sin(Math.PI * p);
-      return {
-        y: now.y,
-        lift: now.lift + settle,
-        scale,
-        visible: true,
-        trail,
-        effects: f.kind === 'escape' ? puff(cx, yFrom, f.t / 450, 'ep', SAND) : null,
-      };
-    }
-    case 'putt': {
-      const pin = Math.round(L.pinY);
-      const y = yFrom + (pin - yFrom) * (1 - (1 - p) ** 2);
-      const visible = f.t < FLIGHT_MS;
-      return { ...none, y, scale: visible ? 1 - 0.3 * clamp01((p - 0.85) / 0.15) : 0, visible };
-    }
-    case 'miss-rough': {
-      const q = clamp01(f.t / 800);
-      const hop = 6 * Math.abs(Math.sin(Math.PI * 2 * q)) * (1 - q);
-      const tuftsFx = [-8, 0, 8].map((dx, i) => (
-        <rect
-          key={`tf${i}`}
-          x={cx + dx - 1}
-          y={Math.round(yFrom - 4 - q * (8 + i * 3))}
-          width={2}
-          height={4}
-          fill={i === 1 ? PAL.roughLight : PAL.rough}
-          opacity={1 - q}
-        />
-      ));
-      return { ...none, lift: hop, effects: tuftsFx };
-    }
-    case 'miss-water': {
-      const yCreek = creekY(L, cx);
-      const q = clamp01(f.t / 300);
-      if (f.t < 300) {
-        return { ...none, y: yFrom + (yCreek - yFrom) * q, lift: 10 * Math.sin(Math.PI * q), scale: 1 + 0.3 * Math.sin(Math.PI * q) };
-      }
-      const rq = clamp01((f.t - 300) / 500);
-      const rings = [0, 0.35].map((delay, i) => {
-        const k = clamp01((rq - delay) / (1 - delay));
-        return k > 0 && k < 1 ? (
-          <ellipse
-            key={`rp${i}`}
-            cx={cx}
-            cy={yCreek}
-            rx={4 + k * 20}
-            ry={2 + k * 9}
-            fill="none"
-            stroke={PAL.cream}
-            strokeWidth={2}
-            opacity={0.6 * (1 - k)}
-          />
-        ) : null;
-      });
-      const splash = puff(cx, yCreek, rq * 1.6, 'sp', [PAL.waterLight, PAL.cream]);
-      return { ...none, visible: f.t >= 800, effects: [rings, splash] };
-    }
-    case 'miss-bunker': {
-      const q = clamp01(f.t / 300);
-      return { ...none, lift: 8 * (1 - q), scale: 1 + 0.3 * (1 - q), effects: puff(cx, yFrom, (f.t - 250) / 550, 'bp', SAND) };
-    }
-    case 'miss-putt': {
-      const q = clamp01(f.t / 800);
-      const lip = Math.round(L.pinY) + 6;
-      return { ...none, y: yFrom + (lip - yFrom) * Math.sin(Math.PI * q) };
-    }
-    case 'escape-miss':
-      return { ...none, lift: 3 * Math.sin(Math.PI * clamp01(f.t / 300)), effects: puff(cx, yFrom, f.t / 600, 'xp', SAND) };
-  }
-}
-
-/** A patch of the lie under the resting ball, so the map shows a bunker or rough lie too. */
-function LiePatch({ lie, x, y }: { lie: string; x: number; y: number }) {
-  if (lie === 'bunker') {
-    return (
-      <g>
-        <rect x={x - 16} y={y - 8} width={32} height={16} fill={PAL.ink} />
-        <rect x={x - 12} y={y - 10} width={24} height={20} fill={PAL.ink} />
-        <rect x={x - 14} y={y - 6} width={28} height={12} fill={PAL.sand} />
-        <rect x={x - 10} y={y - 8} width={20} height={16} fill={PAL.sand} />
-        <rect x={x - 10} y={y - 8} width={20} height={2} fill={PAL.sandDark} />
-        <rect x={x - 8} y={y + 4} width={2} height={2} fill={PAL.sandLight} />
-        <rect x={x + 8} y={y + 2} width={2} height={2} fill={PAL.sandLight} />
-      </g>
-    );
-  }
-  if (lie === 'rough') {
-    return (
-      <g>
-        {[-14, -10, -6, 6, 10, 14, -2, 2].map((dx, i) => (
-          <rect key={i} x={x + dx} y={y - 4 + (i % 3) * 2} width={2} height={6} fill={i % 2 ? PAL.roughLight : PAL.rough} />
-        ))}
-      </g>
-    );
-  }
-  return null;
-}
-
-/** A lit tag (lamp fill, ink outline, night text) with its left edge at x, centred on y. */
-function LitTag({ x, y, w, h, text, cls, testId }: { x: number; y: number; w: number; h: number; text: string; cls: string; testId: string }) {
-  const top = Math.round(y - h / 2);
-  return (
-    <g data-testid={testId}>
-      <rect x={x} y={top} width={w} height={h} fill={PAL.ink} />
-      <rect x={x + 2} y={top + 2} width={w - 4} height={h - 4} fill={PAL.lamp} />
-      <rect x={x + 2} y={top + 2} width={w - 4} height={2} fill={PAL.lampHi} />
-      <text x={x + w / 2} y={top + h / 2 + (h > 20 ? 5.5 : 4.5)} textAnchor="middle" className={cls} fill={PAL.night}>
-        {text}
-      </text>
-    </g>
-  );
-}
-
-interface MapProps {
-  L: MapLayout;
-  /** Lie id at rest (tee, fairway, rough, bunker, green, holed, picked-up). */
-  lie: string;
-  /** Yards to pin shown at rest (the landed state), 0 when holed. */
-  remaining: number;
-  holed: boolean;
-  /** Present while the ball is flying or a miss effect plays (motion on). */
-  flight: Flight | null;
-  state: 'idle' | 'flying' | 'landed';
-  animKind?: AnimKind;
-  motionOn: boolean;
-  pickedUp: boolean;
-}
-
-/** The scenery, signs, lamps and flag: re-rendered only when the viewport or the holed state changes. */
-const StaticMap = memo(function StaticMap({ L, holed }: { L: MapLayout; holed: boolean }) {
-  return (
-    <svg className="map-static" viewBox={`0 0 ${L.W} ${L.H}`} width={L.W} height={L.H} shapeRendering="crispEdges" aria-hidden="true" focusable="false">
-      <Defs id="hm" L={L} />
-      <Scenery id="hm" L={L} testIds />
-      <Flag id="hm" L={L} lit={holed} testIds />
-    </svg>
-  );
-});
-
-/** The full-bleed hole map with the ball: `hole-progress` (spec §7.3, §9.4). */
-export function HoleMap({ L, lie, remaining, holed, flight, state, animKind, motionOn, pickedUp }: MapProps) {
-  const cx = L.cx;
-  const progress = holed ? 440 : 440 - remaining;
-  const restY = yAt(L, holed ? 0 : remaining);
-  const p = flight ? pose(L, flight) : null;
-  const ballY = p ? p.y : restY;
-  const lift = p ? p.lift : 0;
-  const scale = p ? p.scale : 1;
-  const ballVisible = p ? p.visible : !holed;
-  const drawnY = Math.round(ballY - lift);
-  const showCounter = flight && !isMissKind(flight.kind);
-  let valueText = `${remaining} yds to pin`;
-  if (holed) valueText = 'Holed';
-  else if (pickedUp) valueText = `Picked up, ${remaining} yds to pin`;
-
-  return (
-    <div
-      className={`hole-progress${motionOn ? ' motion-on' : ''}`}
-      data-testid="hole-progress"
-      role="progressbar"
-      aria-label="Hole progress"
-      aria-valuemin={0}
-      aria-valuemax={440}
-      aria-valuenow={progress}
-      aria-valuetext={valueText}
-      data-state={state}
-      data-anim-kind={animKind}
-    >
-      {/* Static scenery in its own layer, so a flight frame only repaints the light live layer above it. */}
-      <StaticMap L={L} holed={holed} />
-      <svg className="map-live" viewBox={`0 0 ${L.W} ${L.H}`} width={L.W} height={L.H} shapeRendering="crispEdges" aria-hidden="true" focusable="false">
-        <defs>
-          <radialGradient id="hl-glow">
-            <stop offset="0%" stopColor={PAL.lamp} stopOpacity="0.3" />
-            <stop offset="55%" stopColor={PAL.lamp} stopOpacity="0.1" />
-            <stop offset="100%" stopColor={PAL.lamp} stopOpacity="0" />
-          </radialGradient>
-          <radialGradient id="hl-halo">
-            <stop offset="0%" stopColor={PAL.lamp} stopOpacity="0.75" />
-            <stop offset="60%" stopColor={PAL.lamp} stopOpacity="0.4" />
-            <stop offset="100%" stopColor={PAL.lamp} stopOpacity="0" />
-          </radialGradient>
-        </defs>
-        {!holed && <LiePatch lie={lie} x={cx} y={restY} />}
-
-        {/* The shadow stays on the ground while the ball rises (top-down arc). */}
-        {ballVisible && <ellipse cx={cx + lift * 0.5} cy={ballY + 4} rx={6} ry={3} fill={PAL.ink} opacity={0.5} />}
-        {ballVisible && <circle cx={cx} cy={drawnY} r={22} fill="url(#hl-glow)" />}
-        {p?.trail.map((d, i) => (
-          <rect
-            key={`trail${i}`}
-            x={cx - 2 + (i % 2)}
-            y={Math.round(d.y - d.lift) - 2}
-            width={4 - Math.floor(i / 2)}
-            height={4 - Math.floor(i / 2)}
-            fill={i === 0 ? PAL.ball : PAL.lamp}
-            opacity={0.85 - i * 0.18}
-          />
-        ))}
-        {p?.effects}
-
-        <g
-          data-testid="ball-marker"
-          data-yards={holed ? 0 : remaining}
-          data-holed={holed ? 'true' : undefined}
-          transform={`translate(${cx} ${drawnY})`}
-          visibility={ballVisible ? 'visible' : 'hidden'}
-        >
-          <circle r={11} fill="url(#hl-halo)" className={state !== 'flying' && motionOn ? 'halo pulse' : 'halo'} />
-          <g transform={`scale(${scale})`}>{rects(BALL_PIXELS, 'ball')}</g>
-        </g>
-
-        {state !== 'flying' && (
-          <LitTag
-            testId="ball-tag"
-            x={cx + TAG_GAP}
-            y={holed ? Math.round(L.pinY) : restY}
-            w={TAG_W}
-            h={TAG_H}
-            text={holed ? 'Holed' : `${remaining} yds`}
-            cls="tag-text"
-          />
-        )}
-        {showCounter && (
-          <LitTag
-            testId="yardage-counter"
-            x={cx + TAG_GAP}
-            y={drawnY}
-            w={COUNTER_W}
-            h={COUNTER_H}
-            text={`+${counterAt(flight.moved, flight.t)} yds`}
-            cls="counter-text"
-          />
-        )}
-      </svg>
-    </div>
-  );
-}
-
 /**
  * The four hazard plates over the map, in the left lane (§7.3, §9.4). A sibling of `hole-progress`.
  * `hidden` lists the plates a reveal panel would cut through; they step out of sight while it is up.
@@ -468,7 +170,10 @@ export function HazardLegend({ L, hidden = [] }: { L: MapLayout; hidden?: readon
   );
 }
 
-/** Decorative preview of the hole for the start screen (aria-hidden, no test ids), sized to its box. */
+/**
+ * The start screen's preview (M2 §3.9): the M1 top-down hole (aria-hidden art, M1 §9.4 geometry) with its
+ * hazard legend, a real list, so the hazard names and ranges are shown before the first shot.
+ */
 export function HolePreview() {
   const ref = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ w: 390, h: 440 });
@@ -484,12 +189,13 @@ export function HolePreview() {
     window.addEventListener('resize', measure);
     return () => window.removeEventListener('resize', measure);
   }, []);
-  // A layout whose hole (flag top to clubhouse) exactly fills the box: pinY = 152, view from y 108.
+  // A layout whose hole (flag top to the tee) fills the box; the view starts 44 px above the pin.
   const L = useMemo(() => mapLayout(box.w, Math.max(box.h, 260) + 244), [box.w, box.h]);
   const top = Math.round(L.pinY) - 44;
   return (
-    <div className="start-preview" data-testid="start-preview" aria-hidden="true" ref={ref}>
+    <div className="start-preview" data-testid="start-preview" ref={ref}>
       <svg
+        aria-hidden="true"
         viewBox={`0 ${top} ${L.W} ${box.h}`}
         width="100%"
         height="100%"
@@ -506,6 +212,9 @@ export function HolePreview() {
           {rects(BALL_PIXELS, 'pb')}
         </g>
       </svg>
+      <div className="preview-legend" style={{ transform: `translateY(${-top}px)` }}>
+        <HazardLegend L={L} />
+      </div>
     </div>
   );
 }

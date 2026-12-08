@@ -1,4 +1,5 @@
-/* Long Shot M1 loop 4: night on the links, the hole is the screen (docs/ART.md). Tokens and contrast: specs/M1.md §9.1. */
+/* Long Shot: night on the links, the hole is the screen (docs/ART.md). Tokens and contrast: specs/M1.md §9.1.
+   M2: the play view is a behind-the-ball perspective canvas (specs/M2.md §3) with DOM overlays. */
 :root {
   --night: #0F1713;
   --surface: #18251E;
@@ -178,6 +179,65 @@ ul {
   overflow: hidden;
 }
 
+.preview-legend {
+  position: absolute;
+  inset: 0;
+}
+
+/* M2 §2.8: today's weather on the start screen. */
+.weather-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 358px;
+  padding: 8px 12px;
+  background: var(--night);
+  border: 2px solid var(--ink);
+  box-shadow: inset 0 1px 0 var(--edge), 3px 3px 0 rgba(10, 15, 12, 0.7);
+  text-align: left;
+}
+
+.weather-icon {
+  flex: none;
+}
+
+.weather-text {
+  display: grid;
+  gap: 2px;
+}
+
+.weather-kicker {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--mint);
+}
+
+.weather-title {
+  font-size: 16px;
+  line-height: 20px;
+  font-weight: 700;
+  color: var(--cream);
+}
+
+.weather-effect {
+  font-size: 13px;
+  line-height: 17px;
+  color: var(--parchment);
+}
+
+.weather-icon.flutter g {
+  animation: flutter 0.6s steps(2) infinite;
+  transform-box: view-box;
+}
+
+@keyframes flutter {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.85; }
+}
+
 .start-preview svg {
   position: absolute;
   inset: 0;
@@ -282,16 +342,155 @@ ul {
   overflow: hidden;
 }
 
-.hole-progress svg {
+/* M2 §3.1: the canvas at art-pixel resolution (1 art px = 3 CSS px), scaled up without smoothing.
+   object-fit: cover keeps the scale an exact 3× (the box is the viewport; a partial last art row is cut). */
+.hole-view {
   position: absolute;
   left: 0;
   top: 0;
   display: block;
+  image-rendering: pixelated;
+  object-fit: cover;
+  object-position: 50% 0;
 }
 
-/* The static scenery gets its own compositing layer; flight frames only repaint .map-live. */
-.map-static {
+.view-overlays {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* DOM overlays move by transform only (§3.8). */
+.yard-sign,
+.ball-marker,
+.ball-tag,
+.yardage-counter {
+  position: absolute;
+  left: 0;
+  top: 0;
   will-change: transform;
+}
+
+.yard-sign {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--wood);
+  border: 2px solid var(--ink);
+  box-shadow: 2px 2px 0 rgba(10, 15, 12, 0.7);
+  color: var(--cream);
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  visibility: hidden;
+}
+
+.ball-marker {
+  width: 10px;
+  height: 10px;
+  pointer-events: none;
+}
+
+.ball-tag,
+.yardage-counter {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--lamp);
+  border: 2px solid var(--ink);
+  box-shadow: inset 0 2px 0 var(--lamp-hi);
+  color: var(--night);
+  font-weight: 700;
+  white-space: nowrap;
+  line-height: 1;
+}
+
+.ball-tag {
+  width: 64px;
+  height: 18px;
+  font-size: 13px;
+  pointer-events: auto;
+}
+
+.yardage-counter {
+  width: 88px;
+  height: 24px;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* M2 §2.8 and §3.9: fixed plates over the band. */
+.weather-plate {
+  position: absolute;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  padding: 0 8px 0 4px;
+  max-width: calc(100% - 52px);
+  background: var(--night);
+  border: 2px solid var(--ink);
+  box-shadow: inset 0 1px 0 var(--edge), 2px 2px 0 rgba(10, 15, 12, 0.7);
+  pointer-events: none !important;
+}
+
+.plate-visible {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.plate-title {
+  font: 700 12px/1 var(--font-body);
+  color: var(--cream);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.minimap {
+  position: absolute;
+  z-index: 1;
+  background: var(--night);
+  border: 2px solid var(--ink);
+  pointer-events: none !important;
+}
+
+.minimap svg {
+  display: block;
+}
+
+.mm-fairway { fill: var(--pine); }
+.mm-rough { fill: var(--rough); }
+.mm-water { fill: var(--water); }
+.mm-sand { fill: var(--sand); }
+.mm-green { fill: var(--green); }
+.mm-tick { fill: var(--cream); }
+.mm-trace {
+  stroke: var(--cream);
+  stroke-width: 2;
+  stroke-dasharray: 2 2;
+}
+
+.mm-dot {
+  position: absolute;
+  left: 3px;
+  top: -5px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--lamp);
+  border: 2px solid var(--ink);
+  will-change: transform;
+}
+
+/* `?overlays=0` (AC31): only the canvas, for the pixel-grid check. */
+.no-overlays .view-overlays,
+.no-overlays .play-ui {
+  visibility: hidden !important;
+}
+.no-overlays .play-ui * {
+  visibility: hidden !important;
 }
 
 .hazard-legend {
@@ -627,9 +826,10 @@ ul {
   position: absolute;
   left: 0;
   right: 0;
+  z-index: 2;
   display: flex;
   justify-content: center;
-  pointer-events: none;
+  pointer-events: none !important;
 }
 
 .reveal-layer.anchor-top {
@@ -649,6 +849,7 @@ ul {
 /* A chunky pixel frame: 9-slice with stepped corners, an ink rim and a lit edge. */
 .reveal-card {
   position: relative;
+  overflow: hidden;
   pointer-events: auto;
   width: 342px;
   max-width: calc(100% - 16px);
@@ -799,6 +1000,22 @@ ul {
 
 .size-hero .reveal-yards {
   font-size: 28px;
+}
+
+/* M2 §2.5: reveal-wind sits on the yards row, to the right, so it adds no height. */
+.reveal-yards-row {
+  display: flex;
+  justify-content: center;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.reveal-wind {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  color: var(--parchment);
+  white-space: nowrap;
 }
 
 .reveal-note {
@@ -1007,6 +1224,146 @@ ul {
 @keyframes smoke {
   0% { transform: translateY(0); }
   100% { transform: translateY(-6px); }
+}
+
+/* ------------------------------------------------------------------ M2 compact layout (§3.2) */
+/* Under 720 px tall or a column under 360 px: an ≤ 84 px header, an ≤ 160 px sheet with a reveal up. */
+.layout-compact .play-header {
+  padding: 4px 12px 4px;
+}
+
+.layout-compact .wordmark-small {
+  font-size: 20px;
+}
+
+/* The hole name, par and yardage stay in the DOM, visually hidden (clip pattern; also in the title). */
+.layout-compact .hole-line {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.layout-compact .status-row {
+  margin-top: 0;
+  font-size: 13px;
+  line-height: 16px;
+}
+
+.layout-compact .play-sheet {
+  padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
+}
+
+.layout-compact .flight-note {
+  top: 8px;
+  left: 12px;
+  right: 12px;
+}
+
+.layout-compact .shot-result {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.layout-compact .shot-result:not(:empty) {
+  margin-bottom: 4px;
+}
+
+/* answer-error or last-shot take shot-result's line: it stays the full-text live region, visually hidden. */
+.layout-compact .shot-result.covered {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.layout-compact .kicker-row {
+  min-height: 16px;
+}
+
+.layout-compact .question-prompt {
+  margin-top: 2px;
+  font-size: 16px;
+  line-height: 22px;
+}
+
+.layout-compact .input-row {
+  margin-top: 6px;
+}
+
+.layout-compact .input-row input,
+.layout-compact .hit {
+  height: 48px;
+}
+
+.layout-compact .question-timer {
+  width: 48px;
+  height: 48px;
+}
+
+.layout-compact .last-shot,
+.layout-compact .error {
+  margin-top: 2px;
+}
+
+.layout-compact .reveal-card {
+  padding: 6px 12px 8px;
+}
+
+.layout-compact .reveal-card.size-hero {
+  padding: 8px 14px;
+}
+
+.layout-compact .reveal-title {
+  font-size: 28px;
+}
+
+.layout-compact .size-hero .reveal-title {
+  font-size: 36px;
+}
+
+.layout-compact .reveal-answer {
+  font-size: 15px;
+  line-height: 19px;
+}
+
+.layout-compact .reveal-yards,
+.layout-compact .size-hero .reveal-yards {
+  font-size: 22px;
+}
+
+.layout-compact .reveal-note,
+.layout-compact .reveal-hazard {
+  font-size: 13px;
+  line-height: 17px;
+}
+
+.layout-compact .reveal-share {
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.layout-compact .result-score {
+  font-size: 48px;
+}
+
+.layout-compact .result-label {
+  font-size: 19px;
+}
+
+.layout-compact .hole-result .again {
+  min-height: 48px;
 }
 
 /* Reduced motion: nothing moves (§8.2). The JS path also skips the flight. */

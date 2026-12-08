@@ -79,26 +79,19 @@ describe('display helpers (§7.5, §7.6)', () => {
 });
 
 describe('animation helpers (§8.3)', () => {
-  it('AC32: animationPlan: shot/escape/putt 1300, misses 1000, motion off 0; counterAt monotone, 0 at start, final at ≥ 1100', () => {
-    expect(animationPlan('full-shot', true)).toEqual({ kind: 'shot', landMs: 1300 });
+  // M1 AC32 is replaced in M2 by AC19–AC20 (new timings and counter): see src/ui/view.test.ts.
+  it('M2 AC20 (replaces M1 AC32): animationPlan shot 1500, escape and putt 1300, misses 1000; counterAt 0 → moved at 1200, monotone', () => {
+    expect(animationPlan('full-shot', true)).toEqual({ kind: 'shot', landMs: 1500 });
     expect(animationPlan('escape', true)).toEqual({ kind: 'escape', landMs: 1300 });
     expect(animationPlan('putt', true)).toEqual({ kind: 'putt', landMs: 1300 });
-    expect(animationPlan('wrong-rough', true)).toEqual({ kind: 'miss-rough', landMs: 1000 });
     expect(animationPlan('wrong-water', true)).toEqual({ kind: 'miss-water', landMs: 1000 });
-    expect(animationPlan('wrong-bunker', true)).toEqual({ kind: 'miss-bunker', landMs: 1000 });
-    expect(animationPlan('wrong-putt', true)).toEqual({ kind: 'miss-putt', landMs: 1000 });
-    expect(animationPlan('escape-wrong-1', true)).toEqual({ kind: 'escape-miss', landMs: 1000 });
-    expect(animationPlan('escape-wrong-2', true)).toEqual({ kind: 'escape-miss', landMs: 1000 });
-    for (const e of ['full-shot', 'putt', 'escape', 'wrong-rough', 'wrong-water', 'wrong-bunker', 'wrong-putt', 'escape-wrong-1', 'escape-wrong-2'] as const) {
-      expect(animationPlan(e, false).landMs).toBe(0);
-    }
+    expect(animationPlan('full-shot', false).landMs).toBe(0);
     expect(counterAt(238, 0)).toBe(0);
-    expect(counterAt(238, 1100)).toBe(238);
-    expect(counterAt(238, 1300)).toBe(238);
-    let prev = -1;
-    for (let t = 0; t <= 1300; t += 10) {
+    expect(counterAt(238, 1200)).toBe(238);
+    let prev = 0;
+    for (let t = 0; t <= 1500; t += 10) {
       const v = counterAt(238, t);
-      expect(v, `t=${t}`).toBeGreaterThanOrEqual(prev);
+      expect(v).toBeGreaterThanOrEqual(prev);
       prev = v;
     }
   });

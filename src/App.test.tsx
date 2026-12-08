@@ -8,6 +8,8 @@ import type { TierId } from './game/types';
 
 let reduceMotion = true;
 beforeEach(() => {
+  // M2 §10: the M1 suite plays in calm weather (the app's default is the fixture's strong headwind).
+  window.history.replaceState(null, '', '/?weather=calm');
   reduceMotion = true;
   vi.stubGlobal('matchMedia', (query: string) => ({
     matches: query.includes('reduce') ? reduceMotion : false,
@@ -69,7 +71,7 @@ describe('start screen (§7.1)', () => {
     expect(byId('pitch').textContent).toBe('Every right answer is a shot. The rarer it is, the further it flies.');
     expect(byId('today').textContent).toBe('Today: Gorsemoor Links · Hole 1, The Creek');
     expect(byId('how-it-works').tagName).toBe('DETAILS');
-    expect(byId('how-it-works').querySelectorAll('p')).toHaveLength(4);
+    expect(byId('how-it-works').querySelectorAll('p')).toHaveLength(5); // M2 §2.7 adds the wind sentence
     expect(byId('how-it-works').textContent).toContain('Each question has 20 seconds; running out counts as a wrong answer.');
     // v4 timer setting: before Tee off in the sheet, default On, described by its note.
     expect(byId('timer-toggle').textContent).toBe('Timer: On');
@@ -111,19 +113,15 @@ describe('play screen (§7.2–§7.6), reduced motion', () => {
     expect(progress.getAttribute('data-state')).toBe('idle');
     expect(screen.getAllByTestId('yard-sign').map((s) => s.getAttribute('data-yards'))).toEqual(['440', '300', '200', '100']);
     expect(screen.getAllByTestId('yard-sign').map((s) => s.textContent)).toEqual(['Tee 440', '300', '200', '100']);
-    expect(screen.getAllByTestId('map-lamp').length).toBeGreaterThanOrEqual(3);
     expect(byId('ball-marker').getAttribute('data-yards')).toBe('440');
     expect(byId('ball-tag').textContent).toBe('440 yds');
-    expect(byId('pin-flag')).toBeTruthy();
-    // The hazard plates are a sibling of the progressbar, not inside it.
-    expect(progress.contains(byId('hazard-legend'))).toBe(false);
-    expect(byId('hazard-legend').getAttribute('aria-label')).toBe('Hazards');
-    expect(screen.getAllByTestId('hazard-label').map((l) => [l.getAttribute('data-band'), l.textContent])).toEqual([
-      ['rough', 'Gorse rough 341–440 yds'],
-      ['water', 'Heron Creek Water 201–340'],
-      ['bunker', 'Bunkers 31–200 yds'],
-      ['green', 'Green 0–30 yds'],
-    ]);
+    // M2: the play view is the perspective canvas; lamps, pin and hazard plates are drawn on it, not DOM hooks.
+    expect(byId('hole-view').tagName).toBe('CANVAS');
+    expect(attr('hole-view', 'aria-hidden')).toBe('true');
+    expect(screen.queryByTestId('map-lamp')).toBeNull();
+    expect(screen.queryByTestId('hazard-legend')).toBeNull();
+    expect(attr('play-screen', 'data-weather')).toBe('calm');
+    expect(byId('weather-plate-sr').textContent).toBe('Weather: calm. No effect on distance.');
     expect(byId('play-sheet').contains(byId('question-card'))).toBe(true);
     expect(byId('question-kicker').textContent).toBe('Shot 1 · Rarer answers fly further');
     expect(attr('question-prompt', 'data-question-id')).toBe('m1-roi-counties');
@@ -408,7 +406,7 @@ describe('shot animation (§8), motion on', () => {
     // A second Enter during flight adds no stroke.
     fireEvent.submit(byId('answer-input').closest('form')!);
     let prev = 0;
-    for (let t = 50; t < 1250; t += 50) {
+    for (let t = 50; t < 1450; t += 50) { // M2 AC19: shots land at 1500 ms
       act(() => void vi.advanceTimersByTime(50));
       expect(attr('hole-progress', 'data-state')).toBe('flying');
       const v = Number(/^\+(\d+) yds$/.exec(byId('yardage-counter').textContent ?? '')![1]);
@@ -620,7 +618,7 @@ describe('v4: reveal dismissal, timer and timer setting (§3.6, §7.1, §7.5, §
     expect(attr('flight-note', 'aria-hidden')).toBe('true');
     expect(byId('shot-result').contains(byId('flight-note'))).toBe(false);
     expect(attr('question-timer', 'data-timer-state')).toBe('paused');
-    act(() => void vi.advanceTimersByTime(1300));
+    act(() => void vi.advanceTimersByTime(1500));
     expect(screen.queryByTestId('flight-note')).toBeNull();
   });
 });

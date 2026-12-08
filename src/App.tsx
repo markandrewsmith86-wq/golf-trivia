@@ -13,6 +13,14 @@ import {
 import { GAME_NAME, PITCH, TAGLINE, TODAY_LINE } from './brand';
 import { animationPlan } from './game/anim';
 import {
+  WIND_HOW,
+  selectWeather,
+  weatherEffect,
+  weatherPlateText,
+  weatherTitle,
+  type Weather,
+} from './game/weather';
+import {
   SAMPLE_NOTE,
   UNRANKED_NOTE,
   kickerText,
@@ -26,11 +34,14 @@ import {
   type RevealCopy,
   type StatusId,
 } from './game/display';
-import { EMPTY_ANSWER_MESSAGE, currentQuestion, isOver, lieStatus, type GameState } from './game/engine';
+import { EMPTY_ANSWER_MESSAGE, currentQuestion, isOver, type GameState } from './game/engine';
 import { HOLE, scoreFor } from './game/rules';
 import { REVEAL_FADE_OUT_MS, REVEAL_GUARD_MS, fractionLeft, nextTickAt } from './game/timing';
-import { HazardLegend, HoleMap, HolePreview } from './ui/HoleMap';
-import { intersects, mapLayout, yAt, type Band } from './ui/layout';
+import { HolePreview } from './ui/HoleMap';
+import { VIEW_FLAGS } from './ui/flags';
+import { Minimap, PerspectiveView } from './ui/PlayView';
+import { viewLayout, weatherPlateRect } from './ui/view';
+import { WindSock } from './ui/WindSock';
 import {
   initialSession,
   reducer,
@@ -49,6 +60,14 @@ const now = () => performance.now();
 export const TIMER_NOTE_ON = '20 seconds a question. Run out of time and it counts as a miss.';
 export const TIMER_NOTE_OFF = 'Timer off: an untimed round, not entered on the global leaderboard.';
 export const QUESTION_READY = 'Next question in a moment. Press Enter to start now.';
+/** (M2 C5) The same on a touch-only device. */
+export const QUESTION_READY_TOUCH = 'Next question in a moment. Tap Hit to start now.';
+
+function isTouchOnly(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(hover: none) and (pointer: coarse)').matches
+    : false;
+}
 
 function prefersReducedMotion(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -72,23 +91,10 @@ function at(time: number, fn: () => void): () => void {
   return () => window.clearTimeout(id);
 }
 
-/** Milliseconds since the current flight started, ticking on animation frames while `active`. */
-function useFlightClock(active: boolean, flightId: number): number {
-  const [clock, setClock] = useState({ id: -1, t: 0 });
-  useEffect(() => {
-    if (!active) return;
-    const start = now();
-    let frame = requestAnimationFrame(function tick(t) {
-      setClock({ id: flightId, t: Math.max(0, t - start) });
-      frame = requestAnimationFrame(tick);
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [active, flightId]);
-  return active && clock.id === flightId ? clock.t : 0;
-}
-
 export default function App() {
   const [ui, dispatch] = useReducer(reducer, undefined, initialSession);
+  // M2 §2.7: the day's weather, read once on load (`?weather=` is a test and dev hook).
+  const weather = useMemo(() => selectWeather(typeof location !== 'undefined' ? location.search : ''), []);
   const [motionOn, setMotionOn] = useState(() => !prefersReducedMotion());
   // Timer setting (§7.1): chosen on the start screen, then locked for the round in the game state.
   const [timed, setTimed] = useState(true);
@@ -147,19 +153,30 @@ export default function App() {
     return (
       <StartScreen
         timed={timed}
+        weather={weather}
         onToggleTimer={() => setTimed((v) => !v)}
-        onTeeOff={() => dispatch({ type: 'start', timed, now: now() })}
+        onTeeOff={() => dispatch({ type: 'start', timed, weather, now: now() })}
       />
     );
   }
   return <PlayScreen ui={ui} dispatch={dispatch} motionOn={motionOn} motionToggle={motionToggle} />;
 }
 
-function StartScreen({ timed, onToggleTimer, onTeeOff }: { timed: boolean; onToggleTimer: () => void; onTeeOff: () => void }) {
+function StartScreen({
+  timed,
+  weather,
+  onToggleTimer,
+  onTeeOff,
+}: {
+  timed: boolean;
+  weather: Weather;
+  onToggleTimer: () => void;
+  onTeeOff: () => void;
+}) {
   const teeRef = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => teeRef.current?.focus(), []);
   return (
-    <main className="start-screen" data-testid="start-screen">
+    <main className="start-screen" data-testid="start-screen" data-weather={weather.id}>
       <header className="start-head">
         <h1 className="wordmark wordmark-big" data-testid="wordmark">
           {GAME_NAME}
@@ -173,6 +190,20 @@ function StartScreen({ timed, onToggleTimer, onTeeOff }: { timed: boolean; onTog
         <p className="today" data-testid="today">
           {TODAY_LINE}
         </p>
+        <section className="weather-card" data-testid="weather-card" aria-labelledby="weather-kicker">
+          <WindSock weather={weather} />
+          <div className="weather-text">
+            <h2 id="weather-kicker" className="weather-kicker" data-testid="weather-kicker">
+              Today's weather
+            </h2>
+            <p className="weather-title" data-testid="weather-title">
+              {weatherTitle(weather)}
+            </p>
+            <p className="weather-effect" data-testid="weather-effect">
+              {weatherEffect(weather)}
+            </p>
+          </div>
+        </section>
       </header>
       <HolePreview />
       <section className="sheet start-sheet" data-testid="start-sheet" aria-label="Start">
@@ -209,30 +240,29 @@ function StartScreen({ timed, onToggleTimer, onTeeOff }: { timed: boolean; onTog
             get the Driver.
           </p>
           <p>Each question has 20 seconds; running out counts as a wrong answer.</p>
+          <p>{WIND_HOW}</p>
         </details>
       </section>
     </main>
   );
 }
 
-/** Size of the play screen (the map's viewport), re-measured on resize. */
-function useScreenSize(ref: RefObject<HTMLElement | null>): { W: number; H: number } {
-  const [size, setSize] = useState(() => ({
-    W: Math.min(typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 390, 480),
+/** Size of the viewport (the view's W × H, §3.2), re-measured on resize. */
+function useScreenSize(): { W: number; H: number } {
+  const read = () => ({
+    W: typeof document !== 'undefined' && document.documentElement.clientWidth ? document.documentElement.clientWidth : 390,
     H: typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 844,
-  }));
+  });
+  const [size, setSize] = useState(read);
   useLayoutEffect(() => {
     const measure = () => {
-      const el = ref.current;
-      if (!el || el.clientWidth === 0 || el.clientHeight === 0) return;
-      const W = el.clientWidth;
-      const H = el.clientHeight;
-      setSize((s) => (s.W === W && s.H === H ? s : { W, H }));
+      const next = read();
+      setSize((s) => (s.W === next.W && s.H === next.H ? s : next));
     };
     measure();
     window.addEventListener('resize', measure);
     return () => window.removeEventListener('resize', measure);
-  }, [ref]);
+  }, []);
   return size;
 }
 
@@ -290,31 +320,28 @@ const DATA_ATTR: Record<StatusId, string> = {
 /** Elements that act on a click themselves: a dismissing click on one keeps its own focus. */
 const CONTROL = 'button, input, select, textarea, summary, a[href], [tabindex]';
 
-interface Placement {
-  flightId: number;
-  anchor: 'top' | 'bottom';
-  hidden: Band[];
-}
-
 function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
-  const screenRef = useRef<HTMLElement>(null);
-  const bandRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const sheetRef = useRef<HTMLElement>(null);
+  const minimapRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const hitRef = useRef<HTMLButtonElement>(null);
   const againRef = useRef<HTMLButtonElement>(null);
-  const { W, H } = useScreenSize(screenRef);
-  const L = useMemo(() => mapLayout(W, H), [W, H]);
+  const { W, H } = useScreenSize();
+  const L = useMemo(() => viewLayout(W, H), [W, H]);
+  const compact = L.mode === 'compact';
+  const touch = useMemo(() => isTouchOnly(), []);
 
   const { shown, phase } = ui;
   const flying = phase === 'flying';
   const over = isOver(shown);
   const current = currentQuestion(shown);
-  const t = useFlightClock(flying && motionOn, ui.flightId);
   const flyingShot = flying ? ui.game.lastShot : null;
   const stale = flying ? ' is-stale' : '';
   const revealUp = ui.reveal !== null && !flying;
   const copy = revealUp && shown.lastShot ? revealCopy(shown.lastShot, shown) : null;
+  // §3.2: the fact is shown only when the reveal may be 232 px tall; otherwise last-shot carries it.
+  const showFact = L.revealMax >= 232;
 
   const motionRef = useRef(motionOn);
   useLayoutEffect(() => {
@@ -348,8 +375,33 @@ function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
   });
   const blockFocusSteal = useRef(false);
   const swallowHitClick = useRef(false);
+  // M2 C2: only a pointer, key or text event from the player makes a focus a "user focus". A window refocus
+  // (focus, visibilitychange, pageshow) restores focus to the input with no such event, so it never dismisses.
+  const userGesture = useRef(false);
   useEffect(() => {
-    const close = (focus: boolean, text = false) => dispatch({ type: 'dismiss', now: now(), focus, text });
+    const on = () => {
+      userGesture.current = true;
+    };
+    const off = () => {
+      userGesture.current = false;
+    };
+    document.addEventListener('keydown', on, true);
+    document.addEventListener('pointerdown', on, true);
+    document.addEventListener('keyup', off);
+    document.addEventListener('click', off);
+    window.addEventListener('blur', off);
+    return () => {
+      document.removeEventListener('keydown', on, true);
+      document.removeEventListener('pointerdown', on, true);
+      document.removeEventListener('keyup', off);
+      document.removeEventListener('click', off);
+      window.removeEventListener('blur', off);
+    };
+  }, []);
+  useEffect(() => {
+    const inputFocused = () => document.activeElement === inputRef.current && inputRef.current !== null;
+    const close = (focus: boolean, text = false) =>
+      dispatch({ type: 'dismiss', now: now(), focus, text, announce: text || (focus && inputFocused()) });
     const focusInput = () => {
       const input = inputRef.current;
       if (input && document.activeElement !== input) {
@@ -477,7 +529,9 @@ function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
   const [fadingFor, setFadingFor] = useState<number | null>(null);
   useLayoutEffect(() => {
     if (deadline === null) return;
-    const cancelExpire = at(deadline, () => dispatch({ type: 'revealExpire', now: now() }));
+    const cancelExpire = at(deadline, () =>
+      dispatch({ type: 'revealExpire', now: now(), announce: document.activeElement === inputRef.current && inputRef.current !== null }),
+    );
     const fade = motionOn ? window.setTimeout(() => setFadingFor(deadline), Math.max(0, deadline - REVEAL_FADE_OUT_MS - now())) : 0;
     return () => {
       cancelExpire();
@@ -485,27 +539,6 @@ function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
     };
   }, [deadline, motionOn, dispatch]);
   const fading = motionOn && deadline !== null && fadingFor === deadline;
-
-  // Placement (§7.5): the half of the band away from the ball; hide the plates the panel would cut through.
-  const [place, setPlace] = useState<Placement>({ flightId: -1, anchor: 'top', hidden: [] });
-  useLayoutEffect(() => {
-    const band = bandRef.current;
-    const panel = panelRef.current;
-    if (!copy || !band || !panel) return;
-    const bandTop = band.offsetTop;
-    const bandBottom = bandTop + band.offsetHeight;
-    const ballY = yAt(L, shown.remaining);
-    const anchor = ballY > (bandTop + bandBottom) / 2 ? 'top' : 'bottom';
-    const h = panel.offsetHeight; // layout size, unaffected by the fade-in transform
-    const top = anchor === 'top' ? bandTop + 8 : bandBottom - 8 - h;
-    const zone = { x: 0, y: top - 8, w: L.W, h: h + 16 };
-    const hidden = L.labels.filter((l) => intersects(l.rect, zone)).map((l) => l.band);
-    setPlace((p) =>
-      p.flightId === ui.flightId && p.anchor === anchor && p.hidden.join() === hidden.join() ? p : { flightId: ui.flightId, anchor, hidden },
-    );
-  }, [copy, L, shown.remaining, ui.flightId]);
-  const placement = copy && place.flightId === ui.flightId ? place : null;
-  const anchor = placement?.anchor ?? 'top';
 
   function onSubmit(e: FormEvent) {
     e.preventDefault();
@@ -524,25 +557,51 @@ function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
   const lastShot = ui.lastShotShown && !revealUp && !flying ? lastShotText(shown.lastShot) : null;
 
   const describedBy = [timer ? 'timer-desc' : null, ui.emptyError ? 'answer-error' : null].filter(Boolean).join(' ') || undefined;
+  // M2 C4: the shown prompt, set only in the render where it appears with focus already in the input.
+  let announce = '';
+  if (ui.announce && !revealUp && !flying && current) {
+    announce =
+      current.kind === 'bunker'
+        ? `Bunker escape, attempt ${shown.bunkerAttempt} of 2: ${current.question.prompt}`
+        : `Shot ${shown.strokes + 1}: ${current.question.prompt}`;
+  }
+  // M2 compact (§3.2): answer-error and last-shot take shot-result's line; shot-result is then visually hidden.
+  const resultCovered = compact && (ui.emptyError || lastShot !== null);
+  let valueText = `${shown.remaining} yds to pin`;
+  if (shown.holed) valueText = 'Holed';
+  else if (shown.pickedUp) valueText = `Picked up, ${shown.remaining} yds to pin`;
+  const plate = weatherPlateRect(L);
 
   return (
-    <main className="play-screen" data-testid="play-screen" data-timed={shown.timed ? 'true' : 'false'} ref={screenRef}>
-      <HoleMap
+    <main
+      className={`play-screen layout-${L.mode}${VIEW_FLAGS.overlays ? '' : ' no-overlays'}`}
+      data-testid="play-screen"
+      data-timed={shown.timed ? 'true' : 'false'}
+      data-weather={shown.weather.id}
+      data-layout={L.mode}
+    >
+      <PerspectiveView
         L={L}
-        lie={lieStatus(shown).id}
-        remaining={shown.remaining}
-        holed={shown.holed}
-        pickedUp={shown.pickedUp}
-        state={phase}
+        weather={shown.weather}
+        phase={phase}
         animKind={ui.animKind}
         motionOn={motionOn}
-        flight={
-          flyingShot && ui.animKind
-            ? { kind: ui.animKind, from: flyingShot.from, to: flyingShot.to, moved: flyingShot.moved, t }
-            : null
-        }
+        remaining={shown.remaining}
+        lie={shown.lie}
+        holed={shown.holed}
+        pickedUp={shown.pickedUp}
+        flight={flyingShot && ui.flightAt !== null ? { from: flyingShot.from, to: flyingShot.to, moved: flyingShot.moved, at: ui.flightAt } : null}
+        flightId={ui.flightId}
+        landedAt={ui.landedAt}
+        lastFrom={shown.lastShot ? shown.lastShot.from : null}
+        trace={!flying && shown.lastShot ? { from: shown.lastShot.from, to: shown.lastShot.to } : null}
+        panelRef={panelRef}
+        revealUp={copy !== null}
+        sheetRef={sheetRef}
+        minimapRef={minimapRef}
+        valueText={valueText}
+        progress={shown.holed ? 440 : 440 - shown.remaining}
       />
-      <HazardLegend L={L} hidden={placement?.hidden ?? []} />
 
       <div className="play-ui">
         <header className="play-header" data-testid="play-header">
@@ -573,56 +632,73 @@ function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
           </ul>
         </header>
 
-        {/* The band between header and sheet: the hole shows through; the reveal sits here (§7.5). */}
-        <div className="play-band" ref={bandRef}>
-          <div className="header-fade" aria-hidden="true" />
-          {copy && (
-            <div key={ui.flightId} className={`reveal-layer anchor-${anchor}${copy.size === 'hero' ? ' hero' : ''}`}>
-              <section
-                ref={panelRef}
-                className={`reveal-card size-${copy.size} tone-${copy.tone}${motionOn ? ' fade-in' : ''}${fading ? ' fade-out' : ''}`}
-                data-testid="reveal-card"
-                data-tier={copy.tier}
-                data-correct={String(copy.correct)}
-                data-timeout={String(copy.timeout)}
-                data-size={copy.size}
-                data-anchor={anchor}
-                data-dismiss-paused={ui.reveal?.runningSince === null ? 'true' : 'false'}
-                data-armed={ui.revealArmed ? 'true' : 'false'}
-                data-pinned={ui.revealPinned ? 'true' : 'false'}
-                aria-label="Last shot"
-                // A click inside the panel pins it (v4.1, handled on pointerdown), and must not take focus from the input.
-                onMouseDown={(e) => e.preventDefault()}
-                onPointerEnter={(e) => {
-                  if (e.pointerType !== 'touch') dispatch({ type: 'revealHover', on: true, now: now() });
-                }}
-                onPointerLeave={(e) => {
-                  if (e.pointerType !== 'touch') dispatch({ type: 'revealHover', on: false, now: now() });
-                }}
-                onFocus={() => dispatch({ type: 'revealFocus', on: true, now: now() })}
-                onBlur={(e) => {
-                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) dispatch({ type: 'revealFocus', on: false, now: now() });
-                }}
-              >
-                <RevealContent
-                  copy={copy}
-                  pinned={ui.revealPinned}
-                  sparkles={shown.lastShot?.tier === 'legendary' && motionOn}
-                  onClose={() => dispatch({ type: 'dismiss', now: now(), focus: true })}
-                />
-              </section>
-            </div>
-          )}
+        {/* M2 §2.8: the day's weather on a plate at the band's top-left; hidden while a reveal is up. */}
+        <div
+          className="weather-plate"
+          data-testid="weather-plate"
+          style={{ left: plate.x, top: plate.y, height: plate.h, visibility: copy ? 'hidden' : 'visible' }}
+        >
+          <span className="plate-visible" aria-hidden="true">
+            <WindSock weather={shown.weather} small />
+            <span className="plate-title">{weatherTitle(shown.weather)}</span>
+          </span>
+          <span className="sr-only" data-testid="weather-plate-sr">
+            {weatherPlateText(shown.weather)}
+          </span>
         </div>
+        <Minimap L={L} hidden={copy !== null} mmRef={minimapRef} />
 
-        <section className="play-sheet" data-testid="play-sheet" aria-label="Your shot">
+        {/* The band between header and sheet: the hole shows through. */}
+        <div className="play-band">
+          <div className="header-fade" aria-hidden="true" />
+        </div>
+        {copy && (
+          <div key={ui.flightId} className={`reveal-layer anchor-top${copy.size === 'hero' ? ' hero' : ''}`} style={{ top: L.bandTop }}>
+            <section
+              ref={panelRef}
+              className={`reveal-card size-${copy.size} tone-${copy.tone}${motionOn ? ' fade-in' : ''}${fading ? ' fade-out' : ''}`}
+              style={{ maxHeight: L.revealMax }}
+              data-testid="reveal-card"
+              data-tier={copy.tier}
+              data-correct={String(copy.correct)}
+              data-timeout={String(copy.timeout)}
+              data-size={copy.size}
+              data-anchor="top"
+              data-dismiss-paused={ui.reveal?.runningSince === null ? 'true' : 'false'}
+              data-armed={ui.revealArmed ? 'true' : 'false'}
+              data-pinned={ui.revealPinned ? 'true' : 'false'}
+              aria-label="Last shot"
+              // A click inside the panel pins it (v4.1, handled on pointerdown), and must not take focus from the input.
+              onMouseDown={(e) => e.preventDefault()}
+              onPointerEnter={(e) => {
+                if (e.pointerType !== 'touch') dispatch({ type: 'revealHover', on: true, now: now() });
+              }}
+              onPointerLeave={(e) => {
+                if (e.pointerType !== 'touch') dispatch({ type: 'revealHover', on: false, now: now() });
+              }}
+              onFocus={() => dispatch({ type: 'revealFocus', on: true, now: now() })}
+              onBlur={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) dispatch({ type: 'revealFocus', on: false, now: now() });
+              }}
+            >
+              <RevealContent
+                copy={showFact ? copy : { ...copy, fact: undefined }}
+                pinned={ui.revealPinned}
+                sparkles={shown.lastShot?.tier === 'legendary' && motionOn}
+                onClose={() => dispatch({ type: 'dismiss', now: now(), focus: true, announce: false })}
+              />
+            </section>
+          </div>
+        )}
+
+        <section className="play-sheet" data-testid="play-sheet" aria-label="Your shot" ref={sheetRef}>
           {flying && motionOn && (
             <p className="flight-note" data-testid="flight-note" aria-hidden="true">
               Playing the shot…
             </p>
           )}
           <p
-            className={`shot-result${stale}`}
+            className={`shot-result${stale}${resultCovered ? ' covered' : ''}`}
             data-testid="shot-result"
             role="status"
             aria-live="polite"
@@ -661,7 +737,7 @@ function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
               <form className="answer-form" onSubmit={onSubmit} noValidate>
                 {revealUp ? (
                   <label htmlFor="answer" className="question-prompt question-ready" data-testid="question-ready">
-                    {QUESTION_READY}
+                    {touch ? QUESTION_READY_TOUCH : QUESTION_READY}
                   </label>
                 ) : (
                   current && (
@@ -691,8 +767,11 @@ function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
                     readOnly={flying}
                     onChange={(e) => dispatch({ type: 'input', value: e.target.value })}
                     onFocus={() => {
-                      // A user focus (Tab, Shift+Tab, click, tap) dismisses the reveal (§7.5 trigger 3).
-                      if (!ownFocus.current && revealUpRef.current) dispatch({ type: 'dismiss', now: now(), focus: false });
+                      // A user focus (Tab, Shift+Tab, click, tap) dismisses the reveal (§7.5 trigger 3). The app's own
+                      // focus calls and a window refocus are not user focus (M2 C2).
+                      if (!ownFocus.current && userGesture.current && revealUpRef.current) {
+                        dispatch({ type: 'dismiss', now: now(), focus: false, announce: false });
+                      }
                     }}
                     aria-invalid={ui.emptyError ? 'true' : 'false'}
                     aria-describedby={describedBy}
@@ -721,6 +800,9 @@ function PlayScreen({ ui, dispatch, motionOn, motionToggle }: PlayProps) {
                   )
                 )}
               </form>
+              <p className="sr-only" data-testid="question-announce" role="status" aria-live="polite">
+                {announce}
+              </p>
               {timer && (
                 <>
                   <p id="timer-desc" className="sr-only" data-testid="timer-desc">
@@ -826,8 +908,15 @@ function RevealContent({ copy, pinned, sparkles, onClose }: { copy: RevealCopy; 
         </p>
       )}
       {copy.yards && (
-        <p className="reveal-yards" data-testid="reveal-yards">
-          {copy.yards}
+        <p className="reveal-yards-row">
+          <span className="reveal-yards" data-testid="reveal-yards">
+            {copy.yards}
+          </span>
+          {copy.wind && (
+            <span className="reveal-wind" data-testid="reveal-wind">
+              {copy.wind}
+            </span>
+          )}
         </p>
       )}
       {copy.note && (
