@@ -25,7 +25,11 @@ export const WRONG = 'xyzzy';
 export const VERIFIED_MAIN = FIXTURE.main.filter((q) => q.status === 'verified');
 export const DRAFT_IDS = FIXTURE.main.filter((q) => q.status !== 'verified').map((q) => q.id);
 export const BUNKER = FIXTURE.bunker.filter((q) => q.status === 'verified');
-export const SHOTS_DIR = resolve(process.cwd(), 'e2e/screenshots/M1');
+// M2 §9 (M1 AC67 replaced by M2 AC56): the committed M1 screenshots stay untouched, so the M1 regression run
+// writes its screenshots to the ignored results folder. M2 review screenshots go to e2e/screenshots/M2/.
+export const SHOTS_DIR = resolve(process.cwd(), 'e2e/.results/M1-regression-shots');
+export const M2_SHOTS_DIR = resolve(process.cwd(), 'e2e/screenshots/M2');
+mkdirSync(M2_SHOTS_DIR, { recursive: true });
 mkdirSync(SHOTS_DIR, { recursive: true });
 
 export const TIERS: TierId[] = ['legendary', 'rare', 'uncommon', 'common', 'popular'];
@@ -566,10 +570,10 @@ export async function checkRevealPlacement(page: Page, label: string) {
   expect(panel.height, `${label}: panel height`).toBeLessThanOrEqual(hasFact ? 232 : 208);
   expect(gapBetween(panel, ball), `${label}: panel ${JSON.stringify(panel)} vs ball ${JSON.stringify(ball)}`).toBeGreaterThanOrEqual(8);
   expect(gapBetween(panel, tag), `${label}: panel ${JSON.stringify(panel)} vs ball-tag ${JSON.stringify(tag)}`).toBeGreaterThanOrEqual(8);
-  const mid = (bottom(header) + sheet.y) / 2;
-  await expect(card, `${label}: anchor (ball y ${cy(ball)}, band mid ${mid})`).toHaveAttribute('data-anchor', cy(ball) > mid ? 'top' : 'bottom');
-  for (const p of await boxes(page, 'hazard-label', true)) {
-    expect(intersects(p.b, panel), `${label}: visible ${p.label} cut by the reveal`).toBe(false);
+  // M2 §3.10 (M1 AC82 replaced by M2 AC45/AC51): always top-anchored; a visible sign is ≥ 8 px from the panel.
+  await expect(card, `${label}: anchor`).toHaveAttribute('data-anchor', 'top');
+  for (const p of await boxes(page, 'yard-sign', true)) {
+    expect(gapBetween(p.b, panel), `${label}: visible ${p.label} within 8 px of the reveal`).toBeGreaterThanOrEqual(8);
   }
   const hits = await page.evaluate(() => {
     const out: Record<string, boolean> = {};
@@ -577,7 +581,9 @@ export async function checkRevealPlacement(page: Page, label: string) {
       const el = document.querySelector(`[data-testid="${id}"]`)!;
       const r = el.getBoundingClientRect();
       const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-      out[id] = !!at && (at === el || el.contains(at));
+      // M2: ball-marker is a pointer-events:none box over the canvas ball, so the canvas is what is hit there.
+      const view = document.querySelector('[data-testid="hole-view"]');
+      out[id] = !!at && (at === el || el.contains(at) || (id === 'ball-marker' && at === view));
     }
     return out;
   });
@@ -603,35 +609,18 @@ export async function checkLanded(page: Page, label: string, m: Model) {
   expect(sheet.height, `${label}: play-sheet height`).toBeLessThanOrEqual(m.over ? 320 : 232);
   const tag = await tid(page, 'ball-tag').boundingBox();
   expect(tag, `${label}: ball-tag rendered`).toBeTruthy();
+  // M2 AC25 (M1 AC60 replaced): lamps, pin and hazard plates are canvas art; the tag must clear every visible
+  // text-carrying overlay (yard signs, weather plate, minimap).
   const obstacles = [
-    ...(await boxes(page, 'yard-sign')),
-    ...(await boxes(page, 'map-lamp')),
-    ...(await boxes(page, 'pin-flag')),
-    ...(await boxes(page, 'hazard-label')),
+    ...(await boxes(page, 'yard-sign', true)),
+    ...(await boxes(page, 'weather-plate', true)),
+    ...(await boxes(page, 'minimap', true)),
   ];
-  expect(obstacles.length, `${label}: obstacles found`).toBeGreaterThanOrEqual(4 + 1 + 4 + 1);
   for (const o of obstacles) {
     expect(intersects(tag!, o.b), `${label}: ball-tag ${JSON.stringify(tag)} overlaps ${o.label} ${JSON.stringify(o.b)}`).toBe(false);
   }
   expect(tag!.y, `${label}: ball-tag top vs header bottom`).toBeGreaterThanOrEqual(bottom(header));
-  // §9.4 v4.1 / AC36 in the built app: unless the ball itself is in a bunker, no bunker sand pixel lies under the tag.
-  if (m.lie !== 'bunker' || m.over) {
-    const onSand = await tid(page, 'ball-tag').evaluate((tagEl) => {
-      const t = tagEl.getBoundingClientRect();
-      const sand = new Set(['#cdb57e', '#a8915c', '#e0cb98']);
-      const hp = document.querySelector('[data-testid="hole-progress"]')!;
-      const hits: string[] = [];
-      for (const r of hp.querySelectorAll('rect')) {
-        const f = (r.getAttribute('fill') ?? '').toLowerCase();
-        if (!sand.has(f)) continue;
-        const b = r.getBoundingClientRect();
-        if (b.width === 0 || b.height === 0) continue;
-        if (b.left < t.right && t.left < b.right && b.top < t.bottom && t.top < b.bottom) hits.push(`${f}@${Math.round(b.left)},${Math.round(b.top)}`);
-      }
-      return hits;
-    });
-    expect(onSand, `${label}: ball-tag over bunker sand`).toEqual([]);
-  }
+  // M1's SVG sand-pixel check under the tag is replaced by the canvas checks of M2 AC25 (liePatch) and AC20.
   if (m.pickedUp) expect(intersects(tag!, sheet), `${label}: ball-tag vs sheet (pickup)`).toBe(false);
   else expect(bottom(tag!), `${label}: ball-tag bottom vs sheet top`).toBeLessThanOrEqual(sheet.y);
   if ((await tid(page, 'reveal-card').count()) > 0) await checkRevealPlacement(page, label);
@@ -647,7 +636,7 @@ export async function teeOff(page: Page, opts: TeeOffOpts = {}) {
     await page.clock.install();
     CLOCKED.add(page);
   }
-  await page.goto('/');
+  await page.goto('/?weather=calm&debug=scene');
   await expect(tid(page, 'start-screen')).toBeVisible();
   if (CLOCKED.has(page)) {
     // After install the fake clock still flows with real time; pause it so only runFor moves time (§12).
@@ -735,8 +724,8 @@ export async function stroke(page: Page, m: Model, step: Step, opts: StrokeOpts 
     await page.keyboard.type(typed);
     await page.keyboard.press('Enter');
   }
-  // With page.clock installed and motion on, the flight (1300 ms) or miss effect (1000 ms) runs on the fake clock.
-  if (CLOCKED.has(page) && motionOn) await page.clock.runFor(1400);
+  // With page.clock installed and motion on, the flight (M2: 1500 ms) or miss effect (1000 ms) runs on the fake clock.
+  if (CLOCKED.has(page) && motionOn) await page.clock.runFor(1600);
   m.apply(step, typed, ans, q.players ?? 1000);
   await expectState(page, m);
   await checkLanded(page, `after stroke ${m.answered} (${step})`, m);
@@ -783,3 +772,17 @@ export async function watchPromptClock(page: Page) {
 }
 export const promptClockReport = (page: Page) =>
   page.evaluate(() => (window as unknown as { __pc: { bad: string[]; inFlight: number; samples: number } }).__pc);
+
+/** M2 §3.12 scene hook (needs `?debug=scene`): a snapshot of the last rendered frame. */
+export interface SceneRect { x: number; y: number; w: number; h: number }
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type Scene = any;
+export const scene = (page: Page): Promise<Scene> =>
+  page.evaluate(() => (window as unknown as { __longShotScene: () => unknown }).__longShotScene());
+
+/** M2 AC52 / M1 AC48 amended: the flag's scene rect (viewport px). */
+export async function flagRect(page: Page): Promise<SceneRect> {
+  const s = await scene(page);
+  expect(s, 'scene hook present (?debug=scene)').toBeTruthy();
+  return s.flag.rect as SceneRect;
+}

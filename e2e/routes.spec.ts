@@ -7,8 +7,8 @@
  */
 import { test, expect, type Page } from '@playwright/test';
 import {
-  DISPLAY_STACK, Model, TIERS, VERIFIED_MAIN, armed, box, expectLastShot, bottom, cx, cy, expectStartOfPlay, play, right, shot, stroke, teeOff, tid,
-  watchPromptClock, promptClockReport, type Step,
+  DISPLAY_STACK, Model, TIERS, VERIFIED_MAIN, armed, box, boxes, expectLastShot, bottom, cx, expectStartOfPlay, play, right, shot, stroke, teeOff, tid,
+  watchPromptClock, promptClockReport, flagRect, type Step,
 } from './support';
 
 export interface Row { tier: string; nominal: number; distance: number; yards: number; lie: string; club: string; strokes: number; msg: string; timeout?: boolean; penalties?: number }
@@ -65,63 +65,21 @@ export async function expectRow(page: Page, row: Row) {
   if (row.lie === 'holed') await expect(hp).toHaveAttribute('aria-valuetext', 'Holed');
 }
 
-/** AC59 map geometry, as relationships, in a landed state at r yds. */
+/**
+ * M1 AC59/AC60 are replaced by M2 AC21 and AC25 (the perspective geometry). In a landed state the ball rests at the
+ * rest point, its tag sits to its right, and every visible sign lies left of the ball (the full M2 checks are in
+ * e2e/m2-view.spec.ts).
+ */
 async function geometry(page: Page, r: number) {
-  const sc: Record<string, { y: number; right: number }> = {};
-  for (const s of await tid(page, 'yard-sign').all()) {
-    const b = await box(s, 'yard-sign');
-    sc[(await s.getAttribute('data-yards'))!] = { y: cy(b), right: right(b) };
-  }
-  expect(Object.keys(sc).sort()).toEqual(['100', '200', '300', '440']);
-  const [c100, c200, c300, c440] = [sc['100'].y, sc['200'].y, sc['300'].y, sc['440'].y];
-  expect(c100).toBeLessThan(c200);
-  expect(c200).toBeLessThan(c300);
-  expect(c300).toBeLessThan(c440);
-  expect(Math.abs((c300 - c200) - (c200 - c100)), 'sign gaps equal').toBeLessThanOrEqual(2);
-  expect(Math.abs((c440 - c300) - 1.4 * (c200 - c100)), 'c440−c300 = 1.4 × gap').toBeLessThanOrEqual(3);
-  const k = (c440 - c100) / 340;
   const ball = await box(tid(page, 'ball-marker'), 'ball-marker');
-  const expectedY = c100 + (r - 100) * k;
-  expect(Math.abs(cy(ball) - expectedY), `ball centre y at ${r}: ${cy(ball)} vs ${expectedY}`).toBeLessThanOrEqual(3);
-  const flag = await box(tid(page, 'pin-flag'), 'pin-flag');
-  expect(Math.abs(bottom(flag) - (c100 - 100 * k)), `cup y ${bottom(flag)} vs ${c100 - 100 * k}`).toBeLessThanOrEqual(4);
-  const mapBox = await box(tid(page, 'hole-progress'), 'hole-progress');
-  // 195 at 390 wide; on desktop the column is centred, so the centreline is the map's centre.
-  expect(Math.abs(ball.x + ball.width / 2 - cx(mapBox)), 'ball centre x').toBeLessThanOrEqual(3);
-  for (const [y, s] of Object.entries(sc)) expect(s.right, `sign ${y} right edge < ball left`).toBeLessThan(ball.x);
+  expect(await tid(page, 'ball-marker').getAttribute('data-yards')).toBe(String(r));
   const tag = await box(tid(page, 'ball-tag'), 'ball-tag');
   expect(tag.x, 'ball-tag left > ball right').toBeGreaterThan(right(ball));
-  const map = await box(tid(page, 'hole-progress'), 'hole-progress');
-  const inside = (b: { x: number; y: number; width: number; height: number }) =>
-    b.x >= map.x - 0.5 && b.y >= map.y - 0.5 && right(b) <= right(map) + 0.5 && bottom(b) <= bottom(map) + 0.5;
-  for (const id of ['ball-tag', 'pin-flag', 'yard-sign', 'map-lamp', 'hazard-label']) {
-    for (const l of await tid(page, id).all()) {
-      const b = await box(l, id);
-      expect(inside(b), `${id} ${JSON.stringify(b)} inside hole-progress`).toBe(true);
-    }
-  }
+  for (const s of await boxes(page, 'yard-sign', true)) expect(right(s.b), `${s.label} right edge < ball left`).toBeLessThan(ball.x);
   const header = await box(tid(page, 'play-header'));
   const sheet = await box(tid(page, 'play-sheet'));
-  const texts: Record<string, string> = {
-    rough: 'Gorse rough 341–440 yds', water: 'Heron Creek Water 201–340', bunker: 'Bunkers 31–200 yds', green: 'Green 0–30 yds',
-  };
-  await expect(tid(page, 'hazard-label')).toHaveCount(4);
-  for (const l of await tid(page, 'hazard-label').all()) {
-    const band = (await l.getAttribute('data-band'))!;
-    // textContent: while a reveal is up, plates it would cut are visibility:hidden (§7.5), so innerText is empty.
-    const t = await l.evaluate((el) => {
-      const parts: string[] = [];
-      const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-      while (walk.nextNode()) parts.push(walk.currentNode.textContent ?? '');
-      return parts.join(' ');
-    });
-    expect(t.replace(/\s+/g, ' ').trim(), `hazard-label ${band}`).toBe(texts[band]);
-    const b = await box(l, band);
-    expect(b.y, `${band} plate top ≥ header bottom`).toBeGreaterThanOrEqual(bottom(header));
-    expect(bottom(b), `${band} plate bottom ≤ sheet top`).toBeLessThanOrEqual(sheet.y);
-    // Label lane x 4–88 at W = 390, i.e. right edge ≤ cx − 105 at any width (§9.4 lanes are relative to cx).
-    expect(right(b), `${band} plate right ≤ 90 (at 390)`).toBeLessThanOrEqual(cx(mapBox) - 105);
-  }
+  expect(tag.y).toBeGreaterThanOrEqual(bottom(header));
+  expect(bottom(tag)).toBeLessThanOrEqual(sheet.y);
 }
 
 export interface Finished {
@@ -129,7 +87,6 @@ export interface Finished {
   penalties?: number; timeouts?: number; timed?: boolean;
 }
 
-/** AC47 + AC48: the single finished screen. */
 export async function expectHoleOver(page: Page, f: Finished) {
   const hr = tid(page, 'hole-result');
   await expect(hr).toHaveAttribute('data-strokes', String(f.strokes));
@@ -203,49 +160,28 @@ export async function expectHoleOver(page: Page, f: Finished) {
   const last = tid(page, 'result-last');
   await expect(last).toHaveText(f.last);
   expect((await box(last)).height, 'result-last is one line').toBeLessThanOrEqual(20);
-  const clear = await page.evaluate(() => {
-    // elementFromPoint, literally; and, if that is the transparent root <svg> of the map's live layer (inside
-    // hole-progress, paints nothing itself), the first element under it from elementsFromPoint.
-    const hit = (id: string) => {
-      const el = document.querySelector(`[data-testid="${id}"]`)!;
-      const hp = document.querySelector('[data-testid="hole-progress"]')!;
-      // The flag's bounding-box centre is empty space (pole on the right, pennant to the left); test the centre
-      // of its largest painted part (the pennant) as well as the literal bbox centre.
-      let target: Element = el;
-      if (id === 'pin-flag') {
-        let best = 0;
-        for (const c of el.querySelectorAll('rect, path, polygon')) {
-          const cr = c.getBoundingClientRect();
-          if (cr.width * cr.height > best) { best = cr.width * cr.height; target = c; }
-        }
-      }
-      const r = target.getBoundingClientRect();
-      const lb = el.getBoundingClientRect();
-      const lat = document.elementFromPoint(lb.left + lb.width / 2, lb.top + lb.height / 2);
-      const bboxLiteral = !!lat && (lat === el || el.contains(lat));
-      const x = r.left + r.width / 2;
-      const y = r.top + r.height / 2;
-      const name = (e: Element | null) => (e ? `${e.tagName}.${e.getAttribute('class') ?? ''}` : null);
-      const at = document.elementFromPoint(x, y);
-      const literal = !!at && (at === el || el.contains(at));
-      const stack = document.elementsFromPoint(x, y);
-      const first = stack.find((e) => !(e.tagName.toLowerCase() === 'svg' && hp.contains(e) && !e.contains(el)) && e !== hp && hp.contains(e));
-      const topNonMap = stack.find((e) => !hp.contains(e) && e !== hp);
-      const ok = literal || (!!first && (first === el || el.contains(first)) && stack.indexOf(first) < (topNonMap ? stack.indexOf(topNonMap) : Infinity));
-      return { ok, literal: literal && bboxLiteral, bboxAt: name(lat), at: name(at), first: name(first ?? null), stack: stack.slice(0, 6).map(name) };
-    };
+  // M1 AC48 amended (M2 §9): elementFromPoint at the flag's scene-rect centre must return hole-view (nothing covers it).
+  const fr = await flagRect(page);
+  const clear = await page.evaluate((f) => {
+    const name = (e: Element | null) => (e ? `${e.tagName}.${e.getAttribute('data-testid') ?? e.getAttribute('class') ?? ''}` : null);
+    const tagEl = document.querySelector('[data-testid="ball-tag"]')!;
+    const tr = tagEl.getBoundingClientRect();
+    const tAt = document.elementFromPoint(tr.left + tr.width / 2, tr.top + tr.height / 2);
+    const fAt = document.elementFromPoint(f.x + f.w / 2, f.y + f.h / 2);
+    const view = document.querySelector('[data-testid="hole-view"]');
     const chain: { op: string; filter: string }[] = [];
-    for (let el: Element | null = document.querySelector('[data-testid="hole-progress"]'); el; el = el.parentElement) {
+    for (let el: Element | null = view; el; el = el.parentElement) {
       const cs = getComputedStyle(el);
       chain.push({ op: cs.opacity, filter: cs.filter });
     }
-    return { tag: hit('ball-tag'), flag: hit('pin-flag'), chain };
-  });
+    return {
+      tag: { ok: !!tAt && (tAt === tagEl || tagEl.contains(tAt)), at: name(tAt) },
+      flag: { ok: fAt === view, at: name(fAt) },
+      chain,
+    };
+  }, fr);
   expect(clear.tag.ok, `elementFromPoint at ball-tag centre → ${JSON.stringify(clear.tag)}`).toBe(true);
-  expect(clear.flag.ok, `elementFromPoint at pin-flag centre → ${JSON.stringify(clear.flag)}`).toBe(true);
-  if (!clear.flag.literal || !clear.tag.literal) {
-    test.info().annotations.push({ type: 'AC48 elementFromPoint (literal)', description: JSON.stringify({ tag: clear.tag, flag: clear.flag }) });
-  }
+  expect(clear.flag.ok, `elementFromPoint at the flag's scene centre → ${JSON.stringify(clear.flag)}`).toBe(true);
   for (const c of clear.chain) {
     expect(c.op, 'hole-progress/ancestor opacity').toBe('1');
     expect(c.filter, 'hole-progress/ancestor filter').toBe('none');
@@ -397,7 +333,7 @@ test.describe('§4.2 one tier every stroke', () => {
 });
 
 test('AC51: keyboard only — birdie route with Enter and typing; one Enter per landing dismisses and adds no stroke', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/?weather=calm&debug=scene');
   await expect(tid(page, 'tee-off')).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(tid(page, 'answer-input')).toBeFocused();
@@ -482,7 +418,7 @@ for (const motion of ['reduce', 'no-preference'] as const) {
       expect(d.w, `${label}: scrollWidth`).toBeLessThanOrEqual(1280);
       expect(d.h, `${label}: scrollHeight`).toBeLessThanOrEqual(800);
       expect(bottom(header), `${label}: header bottom`).toBeLessThanOrEqual(124);
-      const flag = await box(tid(page, 'pin-flag'), 'pin-flag');
+      const flag = await flagRect(page);
       expect(flag.y, `${label}: flag top ≥ header bottom + 4`).toBeGreaterThanOrEqual(bottom(header) + 4);
     };
 

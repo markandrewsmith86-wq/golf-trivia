@@ -14,8 +14,8 @@
  */
 import { test, expect, type Page } from '@playwright/test';
 import {
-  Model, QUESTION_READY, REVEAL_MS, armed, box, bottom, boxes, checkRevealPlacement, chooseAnswer, cx, cy, dismiss, expectPrompt, intersects,
-  shot, stroke, teeOff, tid, type Step,
+  Model, QUESTION_READY, REVEAL_MS, box, bottom, chooseAnswer, cx, cy, dismiss,
+  shot, teeOff, tid, type Step,
 } from './support';
 
 // ------------------------------------------------------------------------------------------------- recorder
@@ -447,7 +447,8 @@ for (const vp of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
         await page.clock.runFor(10_000);
         await expect(tid(page, 'reveal-card'), 'still up after 10 s of hover').toHaveCount(1);
         await expect(tid(page, 'question-prompt'), 'prompt still hidden while paused').toHaveCount(0);
-        await page.mouse.move(20, 300);
+        // M2 §3.10: the panel is always top-anchored and now spans y 300, so "leaving" moves to a map point below it.
+        { const pt = await mapPointAwayFromPanel(page); await page.mouse.move(pt.x, pt.y); }
         await expect(tid(page, 'reveal-card')).toHaveAttribute('data-dismiss-paused', 'false');
         await page.clock.runFor(4999);
         await expect(tid(page, 'reveal-card'), 'present at +4999 after leaving').toHaveCount(1);
@@ -464,7 +465,8 @@ for (const vp of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
         await page.mouse.move(cx(panel), cy(panel));
         await expect(tid(page, 'reveal-card')).toHaveAttribute('data-dismiss-paused', 'true');
         await page.clock.runFor(3000);
-        await page.mouse.move(20, 300);
+        // M2 §3.10: the panel is always top-anchored and now spans y 300, so "leaving" moves to a map point below it.
+        { const pt = await mapPointAwayFromPanel(page); await page.mouse.move(pt.x, pt.y); }
         await page.clock.runFor(1999);
         await expect(tid(page, 'reveal-card'), 'present at +1999 (1000 left → 2000 minimum)').toHaveCount(1);
         await page.clock.runFor(1);
@@ -489,50 +491,4 @@ for (const vp of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
   }
 }
 
-// ------------------------------------------------------------------------------------------------- AC82
-for (const vp of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
-  test.describe(`AC82 placement ${vp.width}×${vp.height}`, () => {
-    test.use({ viewport: vp });
-
-    const place = async (page: Page, label: string) => {
-      await checkRevealPlacement(page, label);
-      const panel = await box(tid(page, 'reveal-card'));
-      const hidden = await page.evaluate(() =>
-        [...document.querySelectorAll('[data-testid="hazard-label"]')]
-          .filter((e) => getComputedStyle(e).visibility === 'hidden').map((e) => (e as HTMLElement).dataset.band));
-      // Any plate the panel (± 8 px) would cut is hidden; every visible plate is clear of the panel.
-      for (const p of await boxes(page, 'hazard-label')) {
-        const zone = { x: -1e4, y: panel.y - 8, width: 2e4, height: panel.height + 16 };
-        const band = p.label.replace(/^hazard-label\[\d+\]/, '');
-        if (intersects(p.b, zone)) expect(hidden, `${label}: plate ${band} in the panel's y-range is hidden`).toContain(band);
-      }
-      const anchor = await tid(page, 'reveal-card').getAttribute('data-anchor');
-      const ball = await box(tid(page, 'ball-marker'));
-      test.info().annotations.push({ type: `AC82 ${vp.width} ${label}`, description: JSON.stringify({ anchor, ballY: cy(ball), panel, hidden }) });
-      if (vp.width === 1280 && label === 'birdie stroke 1') await shot(page, 'desktop-reveal-placement');
-      await armed(page);
-      await page.keyboard.press('Enter');
-      await expect(tid(page, 'reveal-card')).toHaveCount(0);
-      for (const l of await tid(page, 'hazard-label').all()) {
-        expect(await l.evaluate((e) => getComputedStyle(e).visibility), `${label}: plates visible again after dismissal`).toBe('visible');
-      }
-    };
-    const run = async (page: Page, steps: Step[], label: string) => {
-      await teeOff(page);
-      const m = new Model();
-      for (let i = 0; i < steps.length; i++) {
-        await stroke(page, m, steps[i], { keep: true });
-        if (i < steps.length - 1) await dismiss(page, m);
-      }
-      await place(page, label);
-      await expectPrompt(page, m);
-    };
-
-    test('birdie stroke 1 (r 202, hero)', async ({ page }) => { await run(page, ['rare'], 'birdie stroke 1'); });
-    test('par stroke 1 (Dublin, r 356, card)', async ({ page }) => { await run(page, ['popular'], 'par stroke 1'); });
-    test('par stroke 2 (r 118, Rare, hero)', async ({ page }) => { await run(page, ['popular', 'rare'], 'par stroke 2'); });
-    test('bogey stroke 1 (Legendary, r 160, hero)', async ({ page }) => { await run(page, ['legendary'], 'bogey stroke 1'); });
-    test('bogey stroke 2 (bunker miss at 160, card)', async ({ page }) => { await run(page, ['legendary', 'wrong'], 'bogey stroke 2'); });
-    test('rough miss at the tee (r 440, card)', async ({ page }) => { await run(page, ['wrong'], 'rough miss'); });
-  });
-}
+// AC82 is replaced by M2 AC45 and AC51 (always top-anchored; signs, not hazard plates): see e2e/m2-carry.spec.ts.

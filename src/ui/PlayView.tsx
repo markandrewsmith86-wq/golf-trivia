@@ -24,6 +24,9 @@ import {
   type Lie,
   type Rect,
   type Scene,
+  IDLE_FRAME_MS,
+  haloArtRadius,
+  nextIdleChangeMs,
   type SceneFlight,
   type ViewLayout,
 } from './view';
@@ -36,7 +39,17 @@ interface PerfLog {
 }
 type HookWindow = Window & { __longShotScene?: () => Scene | null; __longShotPerf?: PerfLog };
 
-const IDLE_FRAME_MS = 70; // ≤ 15 fps for idle effects (§3.8)
+
+/**
+ * The effect fields as the renderer draws them: the halo radius in art pixels (3 CSS px) and the effect clock only
+ * while an effect runs, and the streak phase only when streaks are drawn, so an idle frame that would paint the same pixels is not redrawn (§3.8).
+ */
+const drawnFx = (fx: Scene['fx'], streaks: number) => ({
+  ...fx,
+  t: fx.kind ? fx.t : 0,
+  halo: haloArtRadius(fx.halo),
+  streakPhase: streaks > 0 ? fx.streakPhase : 0,
+});
 
 export interface ViewProps {
   L: ViewLayout;
@@ -101,10 +114,15 @@ export function PerspectiveView(props: ViewProps) {
     const m = measured.current;
     // Reveal rect: measured once per reveal (layout read outside the frame loop's steady state).
     let reveal: Rect | null = null;
-    if (p.revealUp && p.panelRef.current) {
+    // The panel is a later sibling, so its ref may not be attached yet in this layout effect; its DOM node is.
+    const panel = p.revealUp ? (p.panelRef.current ?? document.querySelector<HTMLElement>('[data-testid="reveal-card"]')) : null;
+    if (panel) {
       if (!m.reveal || m.reveal.id !== p.flightId) {
-        const b = p.panelRef.current.getBoundingClientRect();
-        m.reveal = { id: p.flightId, rect: { x: b.left, y: b.top, w: b.width, h: b.height } };
+        // Layout size, not the transformed box: the motion-on fade-in starts at scale(0.97) about the centre.
+        const b = panel.getBoundingClientRect();
+        const w = panel.offsetWidth;
+        const h = panel.offsetHeight;
+        m.reveal = { id: p.flightId, rect: { x: b.left + b.width / 2 - w / 2, y: b.top + b.height / 2 - h / 2, w, h } };
       }
       reveal = m.reveal.rect;
     }
@@ -139,7 +157,7 @@ export function PerspectiveView(props: ViewProps) {
     lastScene.current = scene;
 
     // Canvas: only when the drawn scene changed.
-    const key = JSON.stringify([scene.cameraYds, scene.ball, scene.trail, scene.signs.map((s) => [s.a, s.postDrawn]), scene.flag, scene.liePatch, scene.wind, scene.fx, scene.state, p.L.W, p.L.H]);
+    const key = JSON.stringify([scene.cameraYds, scene.ball, scene.trail, scene.signs.map((s) => [s.a, s.postDrawn]), scene.flag, scene.liePatch, scene.wind, drawnFx(scene.fx, scene.wind.streaks), scene.state, p.L.W, p.L.H]);
     if (key !== lastKey.current) {
       lastKey.current = key;
       const canvas = canvasRef.current;
@@ -215,18 +233,36 @@ export function PerspectiveView(props: ViewProps) {
   const animating = phase === 'flying' && motionOn;
   useEffect(() => {
     if (!motionOn && !animating) return;
-    let frame = requestAnimationFrame(function tick() {
+    // Busy (flight, effect, end-of-hole shot): every animation frame. Idle effects: one frame per IDLE_FRAME_MS,
+    // scheduled with a timer so an idle page does not wake every frame (≤ 15 fps, §3.8).
+    let frame = 0;
+    let timer = 0;
+    const tick = () => {
+      frame = 0;
       const t = now();
       const p = propsRef.current;
       const endT = p.landedAt === null ? Infinity : t - p.landedAt;
       const busy = (p.phase === 'flying' && p.motionOn) || ((p.holed || p.pickedUp) && p.motionOn && endT <= END_SHOT_MS + 32);
-      if (busy || t - lastIdle.current >= IDLE_FRAME_MS) {
+      if (busy || t - lastIdle.current >= IDLE_FRAME_MS - 1) {
         if (!busy) lastIdle.current = t;
         paint(t);
       }
-      frame = requestAnimationFrame(tick);
-    });
-    return () => cancelAnimationFrame(frame);
+      if (busy) {
+        frame = requestAnimationFrame(tick);
+      } else {
+        // Sleep until the idle picture can next change, and never redraw faster than IDLE_FRAME_MS.
+        const wait = Math.max(nextIdleChangeMs(t, lastScene.current?.wind.streaks ?? 0), IDLE_FRAME_MS - (t - lastIdle.current));
+        timer = window.setTimeout(() => {
+          timer = 0;
+          frame = requestAnimationFrame(tick);
+        }, wait);
+      }
+    };
+    frame = requestAnimationFrame(tick);
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      if (timer) clearTimeout(timer);
+    };
     // paint reads the latest props through propsRef.
   }, [motionOn, animating, ending, props.flightId]);
 

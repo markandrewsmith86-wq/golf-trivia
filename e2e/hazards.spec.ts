@@ -319,7 +319,7 @@ test('AC63: no answer of Q1 in the page at start or after a miss; no next prompt
       expect(re.test(html), `HTML contains ${f}`).toBe(false);
     }
   };
-  await page.goto('/');
+  await page.goto('/?weather=calm&debug=scene');
   await expect(tid(page, 'tee-off')).toBeFocused();
   await check();
   await page.keyboard.press('Enter');

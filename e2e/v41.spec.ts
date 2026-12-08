@@ -714,7 +714,7 @@ test.describe('AC92 last-shot (reduced motion, 390×844)', () => {
       await page.keyboard.press('Enter');
       await expect(tid(page, 'hole-progress')).toHaveAttribute('data-state', 'flying');
       await expect(tid(page, 'last-shot'), 'absent during the flight').toHaveCount(0);
-      for (let i = 0; i < 14; i++) {
+      for (let i = 0; i < 16; i++) { // M2: shots land at 1500 ms
         await page.clock.runFor(100);
         await expect(tid(page, 'last-shot')).toHaveCount(0);
       }

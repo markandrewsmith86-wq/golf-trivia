@@ -11,6 +11,7 @@
  */
 import {
   ART_PX,
+  haloArtRadius,
   BUNKERS,
   HOLE_YARDS,
   LAMP_LAT,
@@ -508,7 +509,7 @@ export function createRenderer(canvas: CanvasLike, makeCanvas: MakeCanvas): Rend
       const big = sc.ball.r >= 4;
       if (sc.state !== 'flying') {
         // Halo (radius 11 CSS px), pulsing 0.9–1.0 with motion on.
-        const hr = Math.max(2, Math.round((11 * sc.fx.halo) / S));
+        const hr = haloArtRadius(sc.fx.halo);
         fill(ctx!, TOKENS.lamp);
         alpha(ctx!, 0.25);
         rect(bx - hr, by - hr + 1, 2 * hr + 1, 2 * hr - 1);

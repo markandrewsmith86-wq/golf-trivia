@@ -44,7 +44,8 @@ async function instrument(page: Page) {
       if (c) {
         const cr = R(c);
         const ball = R(q('ball-marker')!);
-        const obstacles = [...document.querySelectorAll('[data-testid="yard-sign"],[data-testid="map-lamp"],[data-testid="hazard-label"]')];
+        // M2 §9 (AC64 amended): the counter never intersects a visible yard-sign.
+        const obstacles = [...document.querySelectorAll('[data-testid="yard-sign"]')].filter((o) => getComputedStyle(o).visibility !== 'hidden');
         const clash = obstacles.filter((o) => hit(cr, R(o))).map((o) => (o as HTMLElement).dataset.testid);
         const right = cr.left > ball.right;
         const vc = Math.abs((cr.top + cr.bottom) / 2 - (ball.top + ball.bottom) / 2) <= 16;
@@ -98,7 +99,7 @@ async function timedStroke(page: Page, text: string, opts: { midShot?: string; m
 test.describe('motion on (no-preference)', () => {
   test.use({ reducedMotion: 'no-preference' });
 
-  test('AC64: flight — flying ≤150 ms, input locked, counter beside the ball and monotone, stale text faded not changed, lands 1100–2000 ms', async ({ page }) => {
+  test('AC64: flight — flying ≤150 ms, input locked, counter beside the ball and monotone, stale text faded not changed, lands 1400–2100 ms (M2 amended)', async ({ page }) => {
     await teeOff(page);
     await expect(tid(page, 'motion-toggle')).toHaveText('Motion: On');
     await expect(tid(page, 'motion-toggle')).toHaveAttribute('aria-pressed', 'true');
@@ -143,8 +144,8 @@ test.describe('motion on (no-preference)', () => {
     const land = l.find((r) => r.k === 'state' && r.v === 'landed')!;
     expect(fly.t - enter, 'flying after Enter (ms)').toBeLessThanOrEqual(150);
     const landMs = land.t - enter;
-    expect(landMs, 'landed after Enter (ms)').toBeGreaterThanOrEqual(1100);
-    expect(landMs).toBeLessThanOrEqual(2000);
+    expect(landMs, 'landed after Enter (ms)').toBeGreaterThanOrEqual(1400);
+    expect(landMs).toBeLessThanOrEqual(2100);
     const flying = l.filter((r) => r.t > fly.t && r.t < land.t);
     // Every 50 ms sample during flight has a counter, no reveal, no ball-tag.
     const samples = flying.filter((r) => r.k === 'sample').map((r) => JSON.parse(r.info!));

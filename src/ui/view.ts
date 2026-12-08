@@ -537,9 +537,40 @@ export function sceneAt(inp: SceneInput): Scene {
       puff,
       ripples,
       tufts,
-      halo: inp.motionOn ? 0.95 + 0.05 * Math.cos((2 * Math.PI * idle) / 2400) : 1,
-      twinkle: inp.motionOn ? Math.floor(idle / 400) : 0,
+      halo: inp.motionOn ? 0.95 + 0.05 * Math.cos((2 * Math.PI * idle) / HALO_PERIOD_MS) : 1,
+      twinkle: inp.motionOn ? Math.floor(idle / TWINKLE_MS) : 0,
       streakPhase: inp.motionOn ? idle / 1600 : 0,
     },
   };
+}
+
+// ---------------------------------------------------------------------------------------------- idle effects
+export const HALO_PERIOD_MS = 2400;
+export const TWINKLE_MS = 400;
+export const IDLE_FRAME_MS = 70; // ≤ 15 fps (§3.8)
+
+/** The halo's drawn radius in art pixels for a halo scale (0.9–1.0): the canvas resolution of the pulse. */
+export const haloArtRadius = (halo: number) => Math.max(2, Math.round((11 * halo) / ART_PX));
+
+/**
+ * ms until the idle picture can next change (motion on, at rest): every idle frame while wind streaks move;
+ * otherwise the next star-twinkle step or the next flip of the halo's drawn radius. Lets an idle page sleep
+ * between visible changes instead of waking 15 times a second.
+ */
+export function nextIdleChangeMs(now: number, streaks: number): number {
+  if (streaks > 0) return IDLE_FRAME_MS;
+  const tw = TWINKLE_MS - (now % TWINKLE_MS);
+  // haloArtRadius flips where 11 × halo / ART_PX crosses n + 0.5 for an integer n in the pulse range.
+  const P = HALO_PERIOD_MS;
+  const ph = ((now % P) + P) % P;
+  let halo = Infinity;
+  const lo = (11 * 0.9) / ART_PX;
+  const hi = (11 * 1.0) / ART_PX;
+  for (let n = Math.floor(lo); n + 0.5 <= hi; n++) {
+    const c = (((n + 0.5) * ART_PX) / 11 - 0.95) / 0.05;
+    if (c < -1 || c > 1) continue;
+    const x = (Math.acos(c) / (2 * Math.PI)) * P;
+    for (const at of [x, P - x, P + x, 2 * P - x]) if (at > ph) halo = Math.min(halo, at - ph);
+  }
+  return Math.max(1, Math.ceil(Math.min(tw, halo)));
 }

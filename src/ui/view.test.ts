@@ -8,6 +8,11 @@ import { weatherById, type Weather } from '../game/weather';
 import { GLOW_ALPHAS, PALETTE, TOKENS, createRenderer, wash, type CanvasLike, type Ctx2D } from './renderer';
 import {
   BALL_R,
+  HALO_PERIOD_MS,
+  IDLE_FRAME_MS,
+  TWINKLE_MS,
+  haloArtRadius,
+  nextIdleChangeMs,
   COUNTER_H,
   SHOT_F,
   TAG_H,
@@ -375,5 +380,31 @@ describe('B. renderer (§3.1, §3.11)', () => {
     expect(Math.abs(f.counter!.rect.y + COUNTER_H / 2 - f.ball.y)).toBeLessThanOrEqual(16);
     expect(f.trail.length).toBeGreaterThanOrEqual(3);
     expect(f.shadow.y).toBeGreaterThanOrEqual(f.ball.y);
+  });
+});
+
+describe('§3.8 idle redraws: the idle loop sleeps until the picture can change', () => {
+  const halo = (t: number) => haloArtRadius(0.95 + 0.05 * Math.cos((2 * Math.PI * t) / HALO_PERIOD_MS));
+  const twinkle = (t: number) => Math.floor(t / TWINKLE_MS);
+  it('wakes every idle frame (≤ 15 fps) while wind streaks move', () => {
+    expect(nextIdleChangeMs(0, 8)).toBe(IDLE_FRAME_MS);
+    expect(IDLE_FRAME_MS).toBeGreaterThanOrEqual(1000 / 15 - 1);
+  });
+  it('in calm, nothing drawn changes before the wake-up, and something does by then', () => {
+    let changes = 0;
+    for (let t = 0; t < 3 * HALO_PERIOD_MS; t += 7) {
+      const w = nextIdleChangeMs(t, 0);
+      expect(w).toBeGreaterThanOrEqual(1);
+      for (const d of [1, Math.floor(w / 2), w - 1]) {
+        if (d < 1 || d >= w) continue;
+        expect(halo(t + d), `halo at ${t}+${d}`).toBe(halo(t));
+        expect(twinkle(t + d), `twinkle at ${t}+${d}`).toBe(twinkle(t));
+      }
+      if (halo(t + w) !== halo(t) || twinkle(t + w) !== twinkle(t)) changes++;
+    }
+    expect(changes).toBeGreaterThan(0);
+    // The pulse is visible at canvas resolution: the drawn radius takes two values over a period.
+    const radii = new Set(Array.from({ length: 240 }, (_, i) => halo(i * 10)));
+    expect(radii.size).toBe(2);
   });
 });

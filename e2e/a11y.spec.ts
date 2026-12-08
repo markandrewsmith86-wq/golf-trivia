@@ -22,7 +22,7 @@ async function scrollDims(page: Page) {
 }
 
 test('AC37: start screen wordmark, tagline, pitch, today, Tee off focus and size', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/?weather=calm&debug=scene');
   await expect(page).toHaveTitle('Long Shot — Gorsemoor Links');
   const wm = tid(page, 'wordmark');
   await expect(wm).toHaveText('Long Shot');
@@ -44,7 +44,8 @@ test('AC37: start screen wordmark, tagline, pitch, today, Tee off focus and size
   expect(tst.ls / tst.fs).toBeGreaterThanOrEqual(0.1);
   await expect(tid(page, 'pitch')).toHaveText('Every right answer is a shot. The rarer it is, the further it flies.');
   await expect(tid(page, 'today')).toHaveText('Today: Gorsemoor Links · Hole 1, The Creek');
-  await expect(tid(page, 'start-preview')).toHaveAttribute('aria-hidden', 'true');
+  // M2 §6: the preview's art is aria-hidden; its hazard legend is a real list.
+  await expect(tid(page, 'start-preview').locator('svg').first()).toHaveAttribute('aria-hidden', 'true');
   const tee = tid(page, 'tee-off');
   await expect(tee).toHaveText('Tee off');
   await expect(tee).toBeFocused();
@@ -143,7 +144,7 @@ test('AC55: touch targets ≥ 44×44 (incl. reveal Close)', async ({ page }) => 
     expect(b.width, id).toBeGreaterThanOrEqual(44);
     expect(b.height, id).toBeGreaterThanOrEqual(minH);
   };
-  await page.goto('/');
+  await page.goto('/?weather=calm&debug=scene');
   await sz('tee-off', 56);
   await sz('timer-toggle');
   await page.keyboard.press('Enter');
@@ -162,7 +163,7 @@ test('AC55: touch targets ≥ 44×44 (incl. reveal Close)', async ({ page }) => 
 test('AC56: axe — zero violations on start (On/Off), play start, hero + question-ready, card, bunker + reveal, 10 s and 5 s warnings, Time\'s up, finished, pickup, untimed', async ({ page }) => {
   // Real time here: axe-core schedules its own setTimeouts, so it cannot run under a paused page.clock.
   test.setTimeout(240_000);
-  await page.goto('/');
+  await page.goto('/?weather=calm&debug=scene');
   await axe(page, 'start (timer On)');
   await page.locator('summary').click();
   await axe(page, 'start (how it works open)');
@@ -264,7 +265,7 @@ test.describe('desktop 1280×800', () => {
 });
 
 test('AC57: layout at 390×844 — full-bleed map, header, sheet, flag and tee sign clearances', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/?weather=calm&debug=scene');
   expect((await scrollDims(page)).w).toBeLessThanOrEqual(390);
   await page.keyboard.press('Enter');
   await expect(tid(page, 'play-screen')).toBeVisible();
@@ -290,11 +291,7 @@ test('AC57: layout at 390×844 — full-bleed map, header, sheet, flag and tee s
   const input = await ins('answer-input');
   const hit = await ins('answer-submit');
   expect(Math.abs(cy(input) - cy(hit)), 'input and Hit on one row').toBeLessThanOrEqual(2);
-  const flag = await box(tid(page, 'pin-flag'));
-  const tee = await box(page.locator('[data-testid="yard-sign"][data-yards="440"]'));
-  expect(flag.y, `flag top ${flag.y} ≥ header bottom ${bottom(header)} + 4`).toBeGreaterThanOrEqual(bottom(header) + 4);
-  expect(bottom(tee), `sign 440 bottom ${bottom(tee)} ≤ sheet top ${sheet.y} − 4`).toBeLessThanOrEqual(sheet.y - 4);
-  expect(bottom(tee) - flag.y, 'flag top to sign 440 bottom').toBeGreaterThanOrEqual(450);
+  // M2 §9: the last AC57 item (pin-flag and sign-440 positions, 450 px hole height) is replaced by M2 AC25.
   // Finished screens: no scroll either way.
   await play(page, new Model(), ['rare', 'uncommon', 'popular']);
   const f = await scrollDims(page);
@@ -315,7 +312,7 @@ test('AC58: keyboard-open check at 390×500 — prompt, input and Hit fully visi
       expect(b.y >= 0 && bottom(b) <= 500 && b.x >= 0 && right(b) <= 390, `${label}: ${id} ${JSON.stringify(b)} within 390×500`).toBe(true);
     }
   };
-  await page.goto('/');
+  await page.goto('/?weather=calm&debug=scene');
   await page.keyboard.press('Enter');
   await expect(tid(page, 'answer-input')).toBeFocused();
   await visible('after Tee off');
@@ -351,8 +348,8 @@ test('AC61: no uncovered horizontal band taller than 48 px (start, play start, f
     gap = Math.max(gap, 844 - covered);
     return { gap, spans };
   };
-  await page.goto('/');
-  const start = await maxGap(['wordmark', 'tagline', 'pitch', 'today', 'start-preview', 'start-sheet']);
+  await page.goto('/?weather=calm&debug=scene');
+  const start = await maxGap(['wordmark', 'tagline', 'pitch', 'today', 'weather-card', 'start-preview', 'start-sheet']); // M2 §9: plus weather-card
   expect(start.gap, `start spans ${JSON.stringify(start.spans)}`).toBeLessThanOrEqual(48);
   await page.keyboard.press('Enter');
   const ps = await maxGap(['hole-progress']);

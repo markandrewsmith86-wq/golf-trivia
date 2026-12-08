@@ -339,7 +339,7 @@ test('AC78: empty submit keeps the clock running', async ({ page }) => {
 
 test.describe('AC83: Timer setting on the start screen; an untimed round', () => {
   test('toggle On/Off; untimed play, routes, result, Play again keeps it; timed result for contrast', async ({ page }) => {
-    await page.goto('/');
+    await page.goto('/?weather=calm&debug=scene');
     const tog = tid(page, 'timer-toggle');
     await expect(tog).toHaveText('Timer: On');
     await expect(tog).toHaveAttribute('aria-pressed', 'true');
