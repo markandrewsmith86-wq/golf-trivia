@@ -1,12 +1,13 @@
 /**
- * M1 v4 scripted routes (specs/M1.md §10, §4.2): AC38–41, 46, 47, 48, 51, 54, 59, 60, 62, 79, 86
+ * M1 v4.1 scripted routes (specs/M1.md §10, §4.2): AC38–41, 46, 47, 48, 51, 54, 59, 60, 62, 79, 86
  * (+ screenshots for AC67). Default project: reduced motion (playwright.config.ts), timer On.
- * Every stroke() runs the landed-state checks of AC43/AC57/AC60/AC82 with the reveal up, then presses Enter
- * (dismiss only, §10 v4) and checks the prompt and its running clock.
+ * Every stroke() runs the landed-state checks of AC43/AC57/AC60/AC82 with the reveal up, waits for
+ * `reveal-card[data-armed="true"]` (v4.1 300 ms guard), then presses Enter (dismiss only, §10) and checks the prompt,
+ * its running clock and `last-shot`.
  */
 import { test, expect, type Page } from '@playwright/test';
 import {
-  DISPLAY_STACK, Model, TIERS, VERIFIED_MAIN, box, bottom, cx, cy, expectStartOfPlay, play, right, shot, stroke, teeOff, tid,
+  DISPLAY_STACK, Model, TIERS, VERIFIED_MAIN, armed, box, expectLastShot, bottom, cx, cy, expectStartOfPlay, play, right, shot, stroke, teeOff, tid,
   watchPromptClock, promptClockReport, type Step,
 } from './support';
 
@@ -138,13 +139,29 @@ export async function expectHoleOver(page: Page, f: Finished) {
   await expect(hr).toHaveAttribute('data-penalties', String(f.penalties ?? 0));
   await expect(hr).toHaveAttribute('data-timeouts', String(f.timeouts ?? 0));
   await expect(hr).toHaveAttribute('data-timed', String(f.timed ?? true));
-  if (f.timed === false) await expect(tid(page, 'result-timed-note')).toHaveText('Untimed round');
-  else await expect(tid(page, 'result-timed-note')).toHaveCount(0);
+  // v4.1: result-timed-note removed; untimed rounds show result-unranked instead of the percentile and sample note.
+  await expect(tid(page, 'result-timed-note')).toHaveCount(0);
   await expect(tid(page, 'result-score')).toHaveText(String(f.strokes));
   await expect(tid(page, 'result-label')).toHaveText(f.text);
-  await expect(tid(page, 'result-percentile')).toHaveText(`Better than ${f.pctl}% of players`);
-  await expect(tid(page, 'result-sample-note')).toHaveText('Sample data: 1,000 practice players (M1)');
+  if (f.timed === false) {
+    await expect(tid(page, 'result-unranked')).toHaveText('Untimed round · not ranked');
+    await expect(tid(page, 'result-percentile')).toHaveCount(0);
+    await expect(tid(page, 'result-sample-note')).toHaveCount(0);
+  } else {
+    await expect(tid(page, 'result-percentile')).toHaveText(`Better than ${f.pctl}% of players`);
+    await expect(tid(page, 'result-sample-note')).toHaveText('Sample data: 1,000 practice players (M1)');
+    await expect(tid(page, 'result-unranked')).toHaveCount(0);
+  }
   await expect(tid(page, 'answer-tally')).toHaveText(f.tally);
+  // §7.6 v4.1: the tally (with any ` · T timed out`) is one line, ≤ 358 px.
+  const tl = await tid(page, 'answer-tally').evaluate((el) => {
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    const tops = new Set([...r.getClientRects()].map((x) => Math.round(x.top)));
+    return { lines: tops.size, width: r.getBoundingClientRect().width };
+  });
+  expect(tl.lines, `answer-tally lines (${f.tally})`).toBe(1);
+  expect(tl.width, 'answer-tally text width').toBeLessThanOrEqual(358);
   if (f.note) await expect(tid(page, 'result-note')).toHaveText(f.note);
   else await expect(tid(page, 'result-note')).toHaveCount(0);
   // AC47 first bullet.
@@ -248,7 +265,7 @@ export const BOGEY_END: Finished = {
   last: 'Last putt: “Alpha”, Popular answer, 26 yds.',
 };
 export const TIMEOUT_END: Finished = {
-  strokes: 5, vs: '1', label: 'Bogey', text: 'Bogey (+1)', pctl: 44, tally: '3 of 4 correct', note: null,
+  strokes: 5, vs: '1', label: 'Bogey', text: 'Bogey (+1)', pctl: 44, tally: '3 of 4 correct · 1 timed out', note: null,
   last: 'Last putt: “Alpha”, Popular answer, 20 yds.', penalties: 1, timeouts: 1, timed: true,
 };
 
@@ -282,8 +299,10 @@ export async function runRoute(page: Page, steps: Step[], table: Row[], name: st
       if (shots) await shot(page, 'reveal-timeout');
     }
     if (!m.over) {
+      await armed(page);
       await page.keyboard.press('Enter');
       await expect(tid(page, 'reveal-card')).toHaveCount(0);
+      await expectLastShot(page, m);
       await expect(tid(page, 'stroke-count')).toHaveAttribute('data-strokes', String(table[i].strokes));
       await expect(tid(page, 'question-prompt')).toHaveAttribute('data-question-id', m.questionId!);
       await expect(tid(page, 'question-timer')).toHaveAttribute('data-timer-state', 'running');
@@ -293,6 +312,8 @@ export async function runRoute(page: Page, steps: Step[], table: Row[], name: st
         await expect(tid(page, 'bunker-attempt')).toHaveText('Escape attempt 1 of 2');
       }
       if (name === 'bogey' && i === 2) await expect(tid(page, 'bunker-attempt')).toHaveCount(0);
+      // AC67 v4.1: bogey stroke 1 at 160 yds, reveal gone, the tag clear of the (moved) bunker sand.
+      if (name === 'bogey' && i === 0 && shots) await shot(page, 'tag-160');
       if (table[i].lie === 'green' && shots) await shot(page, `${name}-green`);
     }
   }

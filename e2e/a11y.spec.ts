@@ -3,7 +3,7 @@
  */
 import { test, expect, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
-import { DISPLAY_STACK, Model, answerOfTier, bottom, box, cy, dismiss, play, questionById, right, shot, stroke, teeOff, tid, visibleStatus } from './support';
+import { DISPLAY_STACK, Model, answerOfTier, armed, bottom, box, cy, dismiss, play, questionById, right, shot, stroke, teeOff, tid, visibleStatus } from './support';
 
 async function axe(page: Page, label: string) {
   const r = await new AxeBuilder({ page }).analyze();
@@ -212,11 +212,25 @@ test('AC56: axe — zero violations on start (On/Off), play start, hero + questi
   await play(page, new Model(), Array(9).fill('wrong'));
   await axe(page, 'finished hole (pickup)');
 
+  // v4.1: a pinned reveal, and the question after a dismissed Offaly reveal (with last-shot).
+  await teeOff(page);
+  await page.keyboard.type(questionById('m1-roi-counties').answers.find((x) => x.fact)!.text);
+  await page.keyboard.press('Enter');
+  const pb = await box(tid(page, 'reveal-card'));
+  await page.mouse.click(pb.x + pb.width / 2, pb.y + pb.height / 2);
+  await expect(tid(page, 'reveal-card')).toHaveAttribute('data-pinned', 'true');
+  await expect(tid(page, 'reveal-pinned')).toHaveText('Pinned');
+  await axe(page, 'pinned reveal (Offaly)');
+  await page.keyboard.press('Escape');
+  await expect(tid(page, 'last-shot')).toHaveText(/^Last shot: “Offaly”, 0\.2% of players\. /);
+  await axe(page, 'question after a dismissed Offaly reveal (last-shot)');
+
   await teeOff(page, { timer: false });
   await axe(page, 'untimed play');
   const u = new Model(false);
   await play(page, u, ['rare', 'uncommon', 'popular']);
-  await axe(page, 'untimed finished');
+  await expect(tid(page, 'result-unranked')).toHaveText('Untimed round · not ranked');
+  await axe(page, 'untimed finished (result-unranked)');
 });
 
 test.describe('motion on', () => {
@@ -312,6 +326,7 @@ test('AC58: keyboard-open check at 390×500 — prompt, input and Hit fully visi
   const lines = await tid(page, 'shot-result').evaluate((el) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)));
   test.info().annotations.push({ type: 'shot-result lines at 390×500', description: String(lines) });
   await shot(page, 'keyboard-open-reveal');
+  await armed(page);
   await page.keyboard.press('Enter');
   await expect(tid(page, 'reveal-card')).toHaveCount(0);
   await expect(tid(page, 'question-prompt')).toHaveAttribute('data-question-id', 'm1-us-states-mno');

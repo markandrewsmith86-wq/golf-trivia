@@ -1,5 +1,5 @@
 /**
- * Playtester support for M1 v4 (specs/M1.md, loop 4). Written from the spec only: the tier
+ * Playtester support for M1 v4.1 (specs/M1.md, loop 5; updated from the loop-4 v4 suite). Written from the spec only: the tier
  * function, clubs, bands, status texts, messages, reveal copy and result fields below are an
  * independent reference model of §1–§7, not an import of src/game. Answers are chosen from the
  * question fixture by tier (§10: first answer in file order with the required tier).
@@ -98,6 +98,8 @@ export function questionById(id: string): Question {
 
 export const QUESTION_LIMIT_MS = 20_000;
 export const REVEAL_MS = 6_000;
+/** §7.5 v4.1: for the first 300 ms of a reveal every dismiss trigger is ignored (`data-armed="false"`). */
+export const REVEAL_GUARD_MS = 300;
 export const QUESTION_READY = 'Next question in a moment. Press Enter to start now.';
 
 /** §7.5 reveal model. Absent fields must be absent from the DOM. */
@@ -137,6 +139,8 @@ export class Model {
   nominal = 0;
   reveal: Reveal | null = null;
   lastPutt: string | null = null;
+  /** §7.5 v4.1 `last-shot` text for the latest stroke (correct full shots only), shown once its reveal is dismissed. */
+  lastShot: string | null = null;
   served: string[] = [];
   constructor(public timed = true) {}
 
@@ -191,6 +195,7 @@ export class Model {
     const TU = timeout ? "Time's up. " : '';
     let msg: string;
     this.reveal = null;
+    this.lastShot = null;
     if (this.lie === 'bunker') {
       this.bunkerIdx++;
       this.tier = 'escape';
@@ -277,6 +282,7 @@ export class Model {
           this.afterMove();
           const capped = nominal > this.distance ? ', stopped pin-high' : '';
           msg = `${TIER_NAME[tier]} answer. ${CLUB_NAME[club]} ${this.distance} yds${capped}. ${this.remaining} yds to pin, ${LIE_NAME[this.lie]}.`;
+          this.lastShot = `Last shot: ${quoted(ans!.text)}, ${pctText(ans!.count!, players)} of players.${ans!.fact ? ` ${ans!.fact}` : ''}`;
           this.reveal = {
             title: TIER_NAME[tier], answer: quoted(ans!.text), yards: `+${this.distance} yds`, share, note: FRAMING[tier],
             fact: ans!.fact, size: tier === 'legendary' || tier === 'rare' ? 'hero' : 'card', tier, correct: true, timeout: false,
@@ -303,7 +309,9 @@ export class Model {
     const note = this.correct === this.answered && this.answered >= 1
       ? (this.strokes <= 4 ? 'Every answer right.' : 'Every answer right. Rarer picks fly further.')
       : null;
-    return { label, vs, vsText, note, tally: `${this.correct} of ${this.answered} correct` };
+    // §7.6 v4.1: ` · {T} timed out` appended when T ≥ 1.
+    const tally = `${this.correct} of ${this.answered} correct${this.timeouts >= 1 ? ` · ${this.timeouts} timed out` : ''}`;
+    return { label, vs, vsText, note, tally };
   }
 }
 
@@ -368,6 +376,9 @@ export async function expectReveal(page: Page, rv: Reveal) {
   await expect(card).toHaveAttribute('data-timeout', String(rv.timeout));
   await expect(card).toHaveAttribute('data-size', rv.size);
   await expect(card).toHaveAttribute('data-anchor', /^(top|bottom)$/);
+  await expect(card).toHaveAttribute('data-armed', /^(true|false)$/);
+  await expect(card).toHaveAttribute('data-pinned', 'false');
+  await expect(tid(page, 'reveal-pinned')).toHaveCount(0);
   await expect(tid(page, 'reveal-title')).toHaveText(rv.title);
   await expect(tid(page, 'reveal-dismiss')).toHaveText('Close');
   for (const [key, id] of [
@@ -453,6 +464,7 @@ export async function expectState(page: Page, m: Model) {
     } else {
       // §7.2 / §7.5 v4: while the reveal is up the next prompt is not rendered and its clock has not started.
       await expect(tid(page, 'question-prompt'), 'prompt hidden while the reveal is up').toHaveCount(0);
+      await expect(tid(page, 'last-shot'), 'no last-shot while a reveal is up').toHaveCount(0);
       await expect(tid(page, 'question-ready')).toHaveText(QUESTION_READY);
       if (m.timed) {
         await expect(tid(page, 'question-timer')).toHaveAttribute('data-timer-state', 'paused');
@@ -502,12 +514,20 @@ export async function expectState(page: Page, m: Model) {
     await expect(hr).toHaveAttribute('data-timeouts', String(m.timeouts));
     await expect(hr).toHaveAttribute('data-timed', String(m.timed));
     await expect(tid(page, 'result-kicker')).toHaveText('Hole complete');
-    if (m.timed) await expect(tid(page, 'result-timed-note')).toHaveCount(0);
-    else await expect(tid(page, 'result-timed-note')).toHaveText('Untimed round');
+    // v4.1: result-timed-note is removed; an untimed round shows result-unranked in place of the percentile.
+    await expect(tid(page, 'result-timed-note')).toHaveCount(0);
     await expect(tid(page, 'result-score')).toHaveText(String(m.strokes));
     await expect(tid(page, 'result-label')).toHaveText(`${r.label} (${r.vsText})`);
-    await expect(tid(page, 'result-percentile')).toHaveText(`Better than ${percentileOf(m.strokes)}% of players`);
-    await expect(tid(page, 'result-sample-note')).toHaveText('Sample data: 1,000 practice players (M1)');
+    if (m.timed) {
+      await expect(tid(page, 'result-percentile')).toHaveText(`Better than ${percentileOf(m.strokes)}% of players`);
+      await expect(tid(page, 'result-sample-note')).toHaveText('Sample data: 1,000 practice players (M1)');
+      await expect(tid(page, 'result-unranked')).toHaveCount(0);
+    } else {
+      await expect(tid(page, 'result-unranked')).toHaveText('Untimed round · not ranked');
+      await expect(tid(page, 'result-percentile')).toHaveCount(0);
+      await expect(tid(page, 'result-sample-note')).toHaveCount(0);
+    }
+    await expect(tid(page, 'last-shot')).toHaveCount(0);
     const tally = tid(page, 'answer-tally');
     await expect(tally).toHaveText(r.tally);
     await expect(tally).toHaveAttribute('data-correct', String(m.correct));
@@ -591,6 +611,24 @@ export async function checkLanded(page: Page, label: string, m: Model) {
     expect(intersects(tag!, o.b), `${label}: ball-tag ${JSON.stringify(tag)} overlaps ${o.label} ${JSON.stringify(o.b)}`).toBe(false);
   }
   expect(tag!.y, `${label}: ball-tag top vs header bottom`).toBeGreaterThanOrEqual(bottom(header));
+  // §9.4 v4.1 / AC36 in the built app: unless the ball itself is in a bunker, no bunker sand pixel lies under the tag.
+  if (m.lie !== 'bunker' || m.over) {
+    const onSand = await tid(page, 'ball-tag').evaluate((tagEl) => {
+      const t = tagEl.getBoundingClientRect();
+      const sand = new Set(['#cdb57e', '#a8915c', '#e0cb98']);
+      const hp = document.querySelector('[data-testid="hole-progress"]')!;
+      const hits: string[] = [];
+      for (const r of hp.querySelectorAll('rect')) {
+        const f = (r.getAttribute('fill') ?? '').toLowerCase();
+        if (!sand.has(f)) continue;
+        const b = r.getBoundingClientRect();
+        if (b.width === 0 || b.height === 0) continue;
+        if (b.left < t.right && t.left < b.right && b.top < t.bottom && t.top < b.bottom) hits.push(`${f}@${Math.round(b.left)},${Math.round(b.top)}`);
+      }
+      return hits;
+    });
+    expect(onSand, `${label}: ball-tag over bunker sand`).toEqual([]);
+  }
   if (m.pickedUp) expect(intersects(tag!, sheet), `${label}: ball-tag vs sheet (pickup)`).toBe(false);
   else expect(bottom(tag!), `${label}: ball-tag bottom vs sheet top`).toBeLessThanOrEqual(sheet.y);
   if ((await tid(page, 'reveal-card').count()) > 0) await checkRevealPlacement(page, label);
@@ -637,13 +675,40 @@ export async function expectStartOfPlay(page: Page, m = new Model()) {
   }
 }
 
-/** §10 v4: Enter on a landing with the reveal up only dismisses it; the prompt and its clock appear. */
+/**
+ * §10 v4.1: wait for the reveal's 300 ms guard to end (`reveal-card[data-armed="true"]`). On real time this waits;
+ * under a paused page.clock it runs the clock up to the guard (300 ms is far inside the 6 s countdown).
+ */
+export async function armed(page: Page) {
+  const card = tid(page, 'reveal-card');
+  if ((await card.count()) === 0) return;
+  if (CLOCKED.has(page) && (await card.getAttribute('data-armed')) === 'false') await page.clock.runFor(REVEAL_GUARD_MS);
+  await expect(card).toHaveAttribute('data-armed', 'true');
+}
+
+/** §10 v4.1: once armed, Enter on a landing with the reveal up only dismisses it; the prompt, its clock and `last-shot` appear. */
 export async function dismiss(page: Page, m: Model) {
   const strokes = await tid(page, 'stroke-count').getAttribute('data-strokes');
-  if ((await tid(page, 'reveal-card').count()) > 0) await page.keyboard.press('Enter');
+  if ((await tid(page, 'reveal-card').count()) > 0) {
+    await armed(page);
+    await page.keyboard.press('Enter');
+  }
   await expectPrompt(page, m);
   await expect(tid(page, 'stroke-count')).toHaveAttribute('data-strokes', strokes!);
   await expect(tid(page, 'answer-error')).toHaveCount(0);
+  await expectLastShot(page, m);
+}
+
+/** §7.5 v4.1 AC92: after a dismissal, `last-shot` shows exactly for a correct full shot (plain text, no live region). */
+export async function expectLastShot(page: Page, m: Model) {
+  const ls = tid(page, 'last-shot');
+  if (m.lastShot && m.strokes > 0) {
+    await expect(ls).toHaveText(m.lastShot);
+    expect(await ls.getAttribute('role')).toBeNull();
+    expect(await ls.getAttribute('aria-live')).toBeNull();
+  } else {
+    await expect(ls).toHaveCount(0);
+  }
 }
 
 export interface StrokeOpts { how?: 'enter' | 'click'; typed?: string; keep?: boolean }

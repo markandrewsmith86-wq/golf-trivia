@@ -1,17 +1,20 @@
 /**
- * M1 v4 reveal lifetime and placement (specs/M1.md §7.5): AC80 (auto-dismiss + pause, page.clock), AC81 (dismissal
- * by real mouse and keyboard events, at 390×844 and 1280×800, motion on and off — the owner's desktop bug), AC82
- * (placement away from the ball, no plate cut through).
+ * M1 v4.1 reveal lifetime and placement (specs/M1.md §7.5): AC80 (auto-dismiss + pause + data-armed, page.clock),
+ * AC81 (dismissal by real input events, at 390×844 and 1280×800, motion on and off — the owner's desktop bug, plus
+ * the v4.1 text paths: insertText, Ctrl/Cmd+V paste from the input and from Close, CDP keydown 229 + insertText),
+ * AC82 (placement away from the ball, no plate cut through).
  *
- * AC81 uses only page.keyboard / page.mouse (never fill() or dispatchEvent) on real time. A recorder installed with
+ * AC81 uses only page.keyboard / page.mouse / CDP Input.* (trusted events; never fill() or dispatchEvent) on real
+ * time, and every trigger fires after `reveal-card[data-armed="true"]` (v4.1). A recorder installed with
  * addInitScript listens on window in the capture phase (so before any app listener) and, for every keydown /
- * pointerdown, notes whether the reveal was up at that event and schedules a requestAnimationFrame callback that
- * notes whether it is still up, whether the prompt shows and the timer state. "Dismissed within one frame" means:
- * up at the event, gone in the next frame.
+ * pointerdown / beforeinput / paste, notes whether the reveal was up at that event and schedules a
+ * requestAnimationFrame callback that notes whether it is still up, whether the prompt shows and the timer state.
+ * "Dismissed within one frame" means: up at the event, gone in the next frame. The same text paths inside the
+ * 300 ms guard are checked under page.clock in v41.spec.ts.
  */
 import { test, expect, type Page } from '@playwright/test';
 import {
-  Model, QUESTION_READY, REVEAL_MS, box, bottom, boxes, checkRevealPlacement, chooseAnswer, cx, cy, dismiss, expectPrompt, intersects,
+  Model, QUESTION_READY, REVEAL_MS, armed, box, bottom, boxes, checkRevealPlacement, chooseAnswer, cx, cy, dismiss, expectPrompt, intersects,
   shot, stroke, teeOff, tid, type Step,
 } from './support';
 
@@ -39,7 +42,7 @@ async function installRecorder(page: Page) {
         r.timerAfterFrame = (q('question-timer') as HTMLElement | null)?.dataset.timerState ?? 'none';
       });
     };
-    for (const t of ['keydown', 'pointerdown', 'compositionstart']) window.addEventListener(t, note, true);
+    for (const t of ['keydown', 'pointerdown', 'compositionstart', 'beforeinput', 'paste']) window.addEventListener(t, note, true);
   });
 }
 const recs = (page: Page) => page.evaluate(() => (window as unknown as { __rec: Rec[] }).__rec.slice());
@@ -87,6 +90,8 @@ async function freshReveal(c: Ctx) {
   await expect(tid(page, 'question-prompt')).toHaveCount(0);
   await expect(tid(page, 'question-ready')).toHaveText(QUESTION_READY);
   await expect(tid(page, 'answer-input')).toBeFocused();
+  // v4.1: every trigger below is fired once the 300 ms guard is over.
+  await expect(tid(page, 'reveal-card')).toHaveAttribute('data-armed', 'true');
   await clearRecs(page);
 }
 
@@ -106,10 +111,10 @@ async function mapPointAwayFromPanel(page: Page) {
 for (const vp of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
   for (const motion of ['reduce', 'no-preference'] as const) {
     test.describe(`AC81 ${vp.width}×${vp.height}, ${motion === 'reduce' ? 'reduced motion' : 'motion on'}`, () => {
-      test.use({ viewport: vp, reducedMotion: motion });
+      test.use({ viewport: vp, reducedMotion: motion, permissions: ['clipboard-read', 'clipboard-write'] });
 
-      test('every dismissal path with real mouse and keyboard events', async ({ page }) => {
-        test.setTimeout(180_000);
+      test('every dismissal path with real mouse, keyboard and CDP input events', async ({ page }) => {
+        test.setTimeout(240_000);
         await installRecorder(page);
         await teeOff(page);
         const c: Ctx = { m: new Model(), page };
@@ -196,69 +201,124 @@ for (const vp of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
         await expect(tid(page, 'answer-input')).toBeFocused();
         done('9 Close');
 
-        // 10. A click inside the panel (away from Close) leaves it up; then typing dismisses and the key goes in.
+        // (AC91) A click inside the panel (away from Close) now pins it; then typing dismisses and the key goes in.
         await freshReveal(c);
         const panel = await box(tid(page, 'reveal-card'));
-        await page.mouse.click(panel.x + 24, bottom(panel) - 16);
+        await page.mouse.click(panel.x + panel.width / 2, bottom(panel) - 16);
+        await expect(tid(page, 'reveal-card')).toHaveAttribute('data-pinned', 'true');
+        await expect(tid(page, 'reveal-pinned')).toHaveText('Pinned');
         await page.waitForTimeout(250);
-        await expect(tid(page, 'reveal-card'), '10: click inside the panel leaves it up').toHaveCount(1);
+        await expect(tid(page, 'reveal-card'), 'panel click pins, does not dismiss').toHaveCount(1);
         await clearRecs(page);
         await page.keyboard.type('Ke');
-        await expectDismissedBy(page, '10 panel click then type', isKey('K'), true);
+        await expectDismissedBy(page, 'pinned panel then type', isKey('K'), true);
         await expect(tid(page, 'answer-input')).toHaveValue('Ke');
         await expect(tid(page, 'answer-input')).toBeFocused();
-        done('10 panel click + type');
+        done('pin + type');
 
-        // 11. Shift+Tab to Close (focus inside the panel), then type → dismissed, the key goes into the input.
+        // v4.1 item 10: insertText (IME commit / dictation / voice control) with focus in the input.
+        await freshReveal(c);
+        await page.keyboard.insertText('Kerry');
+        await expectDismissedBy(page, '10 insertText', (r) => r.type === 'beforeinput', true);
+        await expect(tid(page, 'answer-input')).toHaveValue('Kerry');
+        await expect(tid(page, 'answer-input')).toBeFocused();
+        expect((await recs(page)).filter((r) => r.type === 'keydown'), '10: insertText fires no keydown').toEqual([]);
+        done('10 insertText');
+
+        // v4.1 item 11a: Ctrl/Cmd+V paste with focus in the input.
+        await freshReveal(c);
+        await page.evaluate(() => navigator.clipboard.writeText('Kerry'));
+        await clearRecs(page);
+        await page.keyboard.press('ControlOrMeta+V');
+        await expectDismissedBy(page, '11a paste in input', (r) => r.type === 'paste', true);
+        await expect(tid(page, 'answer-input')).toHaveValue('Kerry');
+        await expect(tid(page, 'answer-input')).toBeFocused();
+        done('11a paste (input)');
+
+        // v4.1 item 11b: Shift+Tab to Close (focus inside, paused), then Ctrl/Cmd+V → dismissed, value Kerry, input focused.
+        await freshReveal(c);
+        await page.evaluate(() => navigator.clipboard.writeText('Kerry'));
+        await page.keyboard.press('Shift+Tab');
+        await expect(tid(page, 'reveal-dismiss')).toBeFocused();
+        await expect(tid(page, 'reveal-card')).toHaveAttribute('data-dismiss-paused', 'true');
+        await clearRecs(page);
+        await page.keyboard.press('ControlOrMeta+V');
+        await expectDismissedBy(page, '11b paste on Close', (r) => r.type === 'paste', true);
+        await expect(tid(page, 'answer-input')).toHaveValue('Kerry');
+        await expect(tid(page, 'answer-input')).toBeFocused();
+        done('11b paste (Close focused)');
+
+        // v4.1 item 12: Android-style keydown (Unidentified / 229) then insertText, via CDP.
+        const cdp = await page.context().newCDPSession(page);
+        const android = { type: 'rawKeyDown', key: 'Unidentified', code: '', windowsVirtualKeyCode: 229, nativeVirtualKeyCode: 229 } as const;
+        await freshReveal(c);
+        await cdp.send('Input.dispatchKeyEvent', android);
+        await cdp.send('Input.insertText', { text: 'k' });
+        await expectDismissedBy(page, '12 keydown 229 + insertText', (r) => r.type === 'keydown' && r.key === 'Unidentified', true);
+        await expect(tid(page, 'answer-input')).toHaveValue('k');
+        await expect(tid(page, 'answer-input')).toBeFocused();
+        await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Unidentified', code: '', windowsVirtualKeyCode: 229, nativeVirtualKeyCode: 229 });
+        done('12 keydown 229 + insertText');
+
+        // v4.1 item 12 (keydown alone): dismissed, value empty, input focused.
+        await freshReveal(c);
+        await cdp.send('Input.dispatchKeyEvent', android);
+        await expectDismissedBy(page, '12b keydown 229 alone', (r) => r.type === 'keydown' && r.key === 'Unidentified', true);
+        await expect(tid(page, 'answer-input')).toHaveValue('');
+        await expect(tid(page, 'answer-input')).toBeFocused();
+        await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Unidentified', code: '', windowsVirtualKeyCode: 229, nativeVirtualKeyCode: 229 });
+        done('12b keydown 229 alone');
+
+        // extra A. Shift+Tab to Close (focus inside the panel), then type → dismissed, the key goes into the input.
         await freshReveal(c);
         await page.keyboard.press('Shift+Tab');
         await expect(tid(page, 'reveal-dismiss')).toBeFocused();
         await clearRecs(page);
         await page.keyboard.type('Ma');
-        await expectDismissedBy(page, '11 focus on Close then type', isKey('M'), true);
+        await expectDismissedBy(page, 'xA focus on Close then type', isKey('M'), true);
         await expect(tid(page, 'answer-input')).toHaveValue('Ma');
         await expect(tid(page, 'answer-input')).toBeFocused();
-        done('11 Close focused + type');
+        done('xA Close focused + type');
 
-        // 12. Tab from the input to Hit (not the input), then type → dismissed, the key goes into the input.
+        // extra B. Tab from the input to Hit (not the input), then type → dismissed, the key goes into the input.
         await freshReveal(c);
         await page.keyboard.press('Tab');
         const focused = await page.evaluate(() => (document.activeElement as HTMLElement)?.dataset?.testid ?? document.activeElement?.tagName);
         await clearRecs(page);
         await page.keyboard.type('Ne');
-        await expectDismissedBy(page, `12 focus on ${focused} then type`, (r) => r.type === 'keydown' && (r.key === 'N' || r.key === 'Tab'), true);
+        await expectDismissedBy(page, `xB focus on ${focused} then type`, (r) => r.type === 'keydown' && (r.key === 'N' || r.key === 'Tab'), true);
         await expect(tid(page, 'answer-input')).toHaveValue('Ne');
-        done(`12 Tab to ${focused} + type`);
+        done(`xB Tab to ${focused} + type`);
 
-        // 13. Click on header text (non-control), then type a word → every character is in the input.
+        // extra C. Click on header text (non-control), then type a word → every character is in the input.
         await freshReveal(c);
         const hn = await box(tid(page, 'hole-name'));
         await page.mouse.click(hn.x + 10, cy(hn));
         await page.keyboard.type('Dublin');
-        await expectDismissedBy(page, '13 header click then type', (r) => isDown(r) || isKey('D')(r), true);
+        await expectDismissedBy(page, 'xC header click then type', (r) => isDown(r) || isKey('D')(r), true);
         await expect(tid(page, 'answer-input')).toHaveValue('Dublin');
-        done('13 header click + type');
+        done('xC header click + type');
 
-        // 14. Backspace alone dismisses (§7.5 trigger 2).
+        // extra D. Backspace alone dismisses (§7.5 trigger 2).
         await freshReveal(c);
         await page.keyboard.press('Backspace');
-        await expectDismissedBy(page, '14 Backspace', isKey('Backspace'), true);
-        done('14 Backspace');
+        await expectDismissedBy(page, 'xD Backspace', isKey('Backspace'), true);
+        done('xD Backspace');
 
         if (vp.width > 480) {
-          // 15. Desktop: a click on the page outside the 480 px play column (still "outside the panel").
+          // extra E. Desktop: a click on the page outside the 480 px play column (still "outside the panel").
           await freshReveal(c);
           const map = await box(tid(page, 'hole-progress'));
           await page.mouse.click(map.x / 2, 400);
-          await expectDismissedBy(page, '15 click outside the column', isDown, true);
+          await expectDismissedBy(page, 'xE click outside the column', isDown, true);
           await expect(tid(page, 'answer-input')).toBeFocused();
           await page.keyboard.type('ab');
           await expect(tid(page, 'answer-input')).toHaveValue('ab');
-          done('15 outside-column click + type');
+          done('xE outside-column click + type');
         }
 
         if (motion === 'no-preference') {
-          // 16. Typing 'a' within 50 ms after landing (motion on) dismisses, and the key is not lost.
+          // extra F (AC81 last sentence / AC89). Typing 'a' within 50 ms after landing (motion on): kept at once, reveal gone at +300 ms.
           if (c.m.strokes >= 5) c.m.strokes = 99; // force a fresh round so the extra stroke below is not the last
           await freshReveal(c);
           await dismiss(page, c.m);
@@ -278,12 +338,21 @@ for (const vp of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
           await clearRecs(page);
           await page.keyboard.press('a');
           const land = await page.evaluate(() => (window as unknown as { __land: number }).__land);
-          await expectDismissedBy(page, '16 type right after landing', isKey('a'), true);
+          // v4.1 (AC89): the key lands at once; the reveal stays for the 300 ms guard, then goes; the key is kept.
+          await expect(tid(page, 'answer-input')).toHaveValue('a');
           const key = (await recs(page)).find((r) => r.type === 'keydown' && r.key === 'a')!;
           const dt = key.t - land;
           expect(dt, 'keydown within 50 ms of the landing render').toBeLessThanOrEqual(50);
+          expect(key.upAtEvent, 'reveal up at the keydown').toBe(true);
+          await page.waitForFunction(() => !document.querySelector('[data-testid="reveal-card"]'), null, { polling: 'raf', timeout: 2000 });
+          const gone = await page.evaluate(() => performance.now());
+          const goneAfter = gone - land;
+          expect(goneAfter, 'reveal gone at ≈ +300 ms after landing').toBeGreaterThanOrEqual(299);
+          expect(goneAfter, 'reveal gone at ≈ +300 ms after landing (≤ 300 + 2 frames + polling)').toBeLessThanOrEqual(400);
+          await expect(tid(page, 'question-prompt')).toBeVisible();
+          await expect(tid(page, 'question-timer')).toHaveAttribute('data-timer-state', 'running');
           await expect(tid(page, 'answer-input')).toHaveValue('a');
-          done(`16 key ${Math.round(dt)} ms after landing`);
+          done(`xF key ${Math.round(dt)} ms after landing, reveal gone at +${Math.round(goneAfter)} ms`);
         }
         test.info().annotations.push({ type: 'AC81 triggers passed', description: results.join(' | ') });
       });
@@ -337,7 +406,12 @@ for (const vp of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
         await teeOff(page, { clock: true });
         const since = await rareStroke(page, motionOn);
         const msg = await tid(page, 'shot-result').textContent();
-        await page.clock.runFor(REVEAL_MS - 1 - since);
+        // v4.1: data-armed false at +299 ms, true at +300 ms.
+        await page.clock.runFor(299 - since);
+        await expect(tid(page, 'reveal-card')).toHaveAttribute('data-armed', 'false');
+        await page.clock.runFor(1);
+        await expect(tid(page, 'reveal-card')).toHaveAttribute('data-armed', 'true');
+        await page.clock.runFor(REVEAL_MS - 1 - 300);
         await expect(tid(page, 'reveal-card'), 'present at +5999').toHaveCount(1);
         await expect(tid(page, 'question-prompt')).toHaveCount(0);
         await expect(tid(page, 'question-timer')).toHaveAttribute('data-timer-state', 'paused');
@@ -436,6 +510,7 @@ for (const vp of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
       const ball = await box(tid(page, 'ball-marker'));
       test.info().annotations.push({ type: `AC82 ${vp.width} ${label}`, description: JSON.stringify({ anchor, ballY: cy(ball), panel, hidden }) });
       if (vp.width === 1280 && label === 'birdie stroke 1') await shot(page, 'desktop-reveal-placement');
+      await armed(page);
       await page.keyboard.press('Enter');
       await expect(tid(page, 'reveal-card')).toHaveCount(0);
       for (const l of await tid(page, 'hazard-label').all()) {

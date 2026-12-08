@@ -1,12 +1,12 @@
 /**
- * M1 v4 hazards, reveal content and sizes, input rules and secrecy:
+ * M1 v4.1 hazards, reveal content and sizes, input rules and secrecy:
  * AC42, 43, 44, 45, 49, 52, 53, 63 (+ draft never served, rough recovery, bunker drop-out, missed putt).
  * Reduced motion (default project), timer On. Every stroke() runs the AC43/AC57/AC60/AC82 landed checks with the
- * reveal up, then presses Enter to dismiss it (§10 v4) unless `keep` is set.
+ * reveal up, then (once `data-armed="true"`, v4.1) presses Enter to dismiss it (§10) unless `keep` is set.
  */
 import { test, expect, type Page } from '@playwright/test';
 import {
-  DRAFT_IDS, FIXTURE, Model, VERIFIED_MAIN, answerOfTier, bottom, box, dismiss, play, questionById, shot, stroke, teeOff, tid, pctText,
+  DRAFT_IDS, FIXTURE, Model, VERIFIED_MAIN, answerOfTier, armed, bottom, box, dismiss, play, questionById, shot, stroke, teeOff, tid, pctText,
 } from './support';
 
 /** Record every text mutation of shot-result (characterData or childList) in the page. */
@@ -88,7 +88,8 @@ test('AC43: reveal content — Rare, Popular, bunker miss, wrong escape, fact, n
   await expect(tid(page, 'reveal-fact')).toHaveText(offaly.fact!);
   await expect(tid(page, 'reveal-share')).toHaveText(`${pctText(offaly.count!, 1000)} of players gave this answer`);
   await shot(page, 'reveal-legendary-fact');
-  // Bunker miss (dismiss first: §10 v4).
+  // Bunker miss (dismiss first, once armed: §10 v4.1).
+  await armed(page);
   await page.keyboard.press('Enter');
   await expect(tid(page, 'question-prompt')).toBeVisible();
   await page.keyboard.type('xyzzy');
@@ -102,6 +103,7 @@ test('AC43: reveal content — Rare, Popular, bunker miss, wrong escape, fact, n
   expect(await page.evaluate(() => document.body.innerText)).not.toContain('+0 yds');
   await shot(page, 'miss-bunker-landed');
   // Wrong escape.
+  await armed(page);
   await page.keyboard.press('Enter');
   await page.keyboard.type('xyzzy');
   await page.keyboard.press('Enter');

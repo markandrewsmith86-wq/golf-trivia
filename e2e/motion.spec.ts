@@ -1,11 +1,11 @@
 /**
- * M1 v4 shot animation (specs/M1.md §8): AC64, 65, 66, 85 (flight note). This file overrides reducedMotion per describe.
+ * M1 v4.1 shot animation (specs/M1.md §8): AC64, 65, 66, 85 (flight note). This file overrides reducedMotion per describe.
  * Real time (no page.clock): the timer-paused-in-flight check with the fake clock is AC77 in timer.spec.ts.
  * Timings are measured inside the page with performance.now() (Enter keydown → MutationObserver records),
  * and flight geometry is sampled inside the page every 50 ms.
  */
 import { test, expect, type Page } from '@playwright/test';
-import { answerOfTier, box, questionById, shot, teeOff, tid, type TierId } from './support';
+import { answerOfTier, armed, box, questionById, shot, teeOff, tid, type TierId } from './support';
 
 type Rec = { k: string; v: string; t: number; ok?: boolean; info?: string };
 
@@ -60,9 +60,10 @@ const log = (page: Page) => page.evaluate(() => (window as unknown as { __log: R
 const clear = (page: Page) => page.evaluate(() => { (window as unknown as { __log: Rec[] }).__log.length = 0; });
 const counterVal = (s: string) => Number(/\+(\d+) yds/.exec(s)?.[1]);
 
-/** §10 v4: a reveal hides the next prompt; Enter dismisses it (no stroke). */
+/** §10 v4.1: a reveal hides the next prompt; once armed (300 ms guard), Enter dismisses it (no stroke). */
 async function dismissIfUp(page: Page) {
   if ((await tid(page, 'reveal-card').count()) > 0) {
+    await armed(page);
     await page.keyboard.press('Enter');
     await expect(tid(page, 'reveal-card')).toHaveCount(0);
   }
@@ -179,6 +180,7 @@ test.describe('motion on (no-preference)', () => {
     await expect(tid(page, 'flight-note')).toHaveCount(0);
     await page.waitForTimeout(300);
     await shot(page, 'motion-reveal');
+    await armed(page);
     await page.keyboard.press('Enter');
     await expect(tid(page, 'question-prompt')).toHaveAttribute('data-question-id', 'm1-us-states-mno');
 

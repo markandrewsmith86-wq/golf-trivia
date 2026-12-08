@@ -1,12 +1,12 @@
 /**
- * M1 v4 question timer (specs/M1.md §3.6, §7.1, §7.9): AC74, 75, 76, 77, 78, 83, plus the owner's rules:
+ * M1 v4.1 question timer (specs/M1.md §3.6, §7.1, §7.9): AC74, 75, 76, 77, 78, 83, plus the owner's rules:
  * the prompt is never visible unless its clock is running, and a hidden tab keeps the clock running.
  * Every test here installs page.clock before page.goto (support.teeOff({ clock: true }) also pauses it, so time
  * moves only with runFor). Answers are read from the fixture by tier, never hard-coded.
  */
 import { test, expect, type Page } from '@playwright/test';
 import {
-  Model, QUESTION_LIMIT_MS, QUESTION_READY, REVEAL_MS, answerOfTier, box, chooseAnswer, cy, dismiss, expectPrompt, play,
+  Model, QUESTION_LIMIT_MS, QUESTION_READY, REVEAL_GUARD_MS, REVEAL_MS, answerOfTier, armed, box, chooseAnswer, cy, dismiss, expectPrompt, play,
   promptClockReport, questionById, right, shot, stroke, teeOff, tid, watchPromptClock, type Step,
 } from './support';
 
@@ -135,40 +135,43 @@ test('AC75: timeout at the tee discards typed text; boundary 19 999 / 20 000 ms'
   await expect(tid(page, 'timer-warning')).toHaveCount(0);
   await shot(page, 'reveal-timeout-tee');
 
-  // 19 999 ms: a normal answer.
+  // Boundary (v4.1 wording): type Mayo (not submitted), runFor(19999), Enter → a rare stroke, not a timeout.
   const rare = answerOfTier(questionById('m1-roi-counties'), 'rare').text;
+  expect(rare).toBe('Mayo');
   await teeOff(page, { clock: true });
+  await page.keyboard.type(rare);
   await page.clock.runFor(QUESTION_LIMIT_MS - 1);
   await expectTimer(page, 'warning', 1, '5');
-  await page.keyboard.type(rare);
   await page.keyboard.press('Enter');
   await expect(sr).toHaveAttribute('data-tier', 'rare');
   await expect(sr).toHaveAttribute('data-timeout', 'false');
   await expect(tid(page, 'stroke-count')).toHaveAttribute('data-strokes', '1');
 
-  // 20 000 ms, answer typed in time but Enter pressed at the limit: the timeout wins; Enter then only dismisses.
+  // Type Mayo, runFor(20000): the timeout has fired (input discarded); Enter at once does nothing (guard);
+  // after runFor(300), Enter only dismisses the timeout's reveal. Exactly one stroke, the timeout.
   await teeOff(page, { clock: true });
   await page.keyboard.type(rare);
   await page.clock.runFor(QUESTION_LIMIT_MS);
-  await page.keyboard.press('Enter');
+  await expect(tid(page, 'stroke-count')).toHaveAttribute('data-strokes', '1');
   await expect(sr).toHaveAttribute('data-timeout', 'true');
   await expect(sr).toHaveText("Stroke 1: Time's up. In the rough: next shot at 70%. 440 yds to pin.");
-  await expect(tid(page, 'stroke-count')).toHaveAttribute('data-strokes', '1');
-  await expect(tid(page, 'reveal-card')).toHaveCount(0);
-  await expect(tid(page, 'question-prompt')).toHaveAttribute('data-question-id', 'm1-us-states-mno');
-
-  // Literal AC75 wording: runFor(20000), then type and submit Mayo. Typing dismisses the timeout reveal (§7.5
-  // trigger 2) and goes into question 2's input, so Enter submits it there. Recorded, not asserted beyond stroke 1.
-  await teeOff(page, { clock: true });
-  await page.clock.runFor(QUESTION_LIMIT_MS);
-  await expect(sr).toHaveAttribute('data-timeout', 'true');
-  await page.keyboard.type(rare);
+  await expect(tid(page, 'answer-input')).toHaveValue('');
+  expect(await page.evaluate(() => document.body.innerText)).not.toContain(rare);
+  await expect(tid(page, 'reveal-card')).toHaveAttribute('data-armed', 'false');
   await page.keyboard.press('Enter');
-  const after = {
-    strokes: await tid(page, 'stroke-count').getAttribute('data-strokes'),
-    last: await sr.textContent(),
-  };
-  test.info().annotations.push({ type: 'AC75 literal "runFor(20000) then submit Mayo"', description: JSON.stringify(after) });
+  await expect(tid(page, 'reveal-card'), 'Enter inside the guard does nothing').toHaveCount(1);
+  await expect(tid(page, 'reveal-card')).toHaveAttribute('data-armed', 'false');
+  await expect(tid(page, 'stroke-count')).toHaveAttribute('data-strokes', '1');
+  await expect(tid(page, 'answer-error')).toHaveCount(0);
+  await page.clock.runFor(REVEAL_GUARD_MS);
+  await expect(tid(page, 'reveal-card')).toHaveAttribute('data-armed', 'true');
+  await page.keyboard.press('Enter');
+  await expect(tid(page, 'reveal-card')).toHaveCount(0);
+  await expect(tid(page, 'stroke-count')).toHaveAttribute('data-strokes', '1');
+  await expect(tid(page, 'answer-error')).toHaveCount(0);
+  await expect(sr).toHaveAttribute('data-timeout', 'true');
+  await expect(tid(page, 'question-prompt')).toHaveAttribute('data-question-id', 'm1-us-states-mno');
+  await expectTimer(page, 'running', 20, null);
 });
 
 test.describe('AC76: timeouts in every band, on the green, in the bunker, and to pickup', () => {
@@ -227,7 +230,7 @@ test.describe('AC76: timeouts in every band, on the green, in the bunker, and to
     await stroke(page, m, 'popular');
     await expect(tid(page, 'shot-result')).toHaveText('Stroke 4: Popular answer. Holed out in 4.');
     await expect(tid(page, 'result-label')).toHaveText('Par (E)');
-    await expect(tid(page, 'answer-tally')).toHaveText('3 of 4 correct');
+    await expect(tid(page, 'answer-tally')).toHaveText('3 of 4 correct · 1 timed out');
     await expect(tid(page, 'hole-result')).toHaveAttribute('data-timeouts', '1');
   });
 
@@ -240,7 +243,7 @@ test.describe('AC76: timeouts in every band, on the green, in the bunker, and to
       await stroke(page, m, 'timeout');
     }
     await expect(tid(page, 'hole-result')).toHaveAttribute('data-picked-up', 'true');
-    await expect(tid(page, 'answer-tally')).toHaveText('0 of 9 correct');
+    await expect(tid(page, 'answer-tally')).toHaveText('0 of 9 correct · 9 timed out');
     await expect(tid(page, 'hole-result')).toHaveAttribute('data-timeouts', '9');
     await expect(tid(page, 'shot-result')).toHaveText(/ Picked up after 9 strokes\.$/);
     await expect(tid(page, 'question-timer')).toHaveCount(0);
@@ -366,13 +369,12 @@ test.describe('AC83: Timer setting on the start screen; an untimed round', () =>
     const hr = tid(page, 'hole-result');
     await expect(hr).toHaveAttribute('data-timed', 'false');
     await expect(hr).toHaveAttribute('data-timeouts', '0');
-    const note = tid(page, 'result-timed-note');
-    await expect(note).toHaveText('Untimed round');
-    const nb = await box(note);
-    const kb = await box(tid(page, 'result-kicker'));
-    expect(Math.abs(cy(nb) - cy(kb)), 'Untimed round on the kicker row').toBeLessThanOrEqual(4);
+    // v4.1: result-unranked replaces the percentile and sample note; result-timed-note is gone.
+    await expect(tid(page, 'result-unranked')).toHaveText('Untimed round · not ranked');
+    for (const id of ['result-percentile', 'result-sample-note', 'result-timed-note']) await expect(tid(page, id), `${id} absent (untimed)`).toHaveCount(0);
+    expect((await box(tid(page, 'result-unranked'))).height, 'result-unranked one line').toBeLessThanOrEqual(20);
     await expect(tid(page, 'timer-toggle')).toHaveCount(0);
-    await shot(page, 'result-untimed');
+    await shot(page, 'untimed-result');
     await tid(page, 'play-again').click();
     await expect(tid(page, 'play-screen')).toHaveAttribute('data-timed', 'false');
     await expect(tid(page, 'question-timer')).toHaveCount(0);
@@ -384,17 +386,8 @@ test.describe('AC83: Timer setting on the start screen; an untimed round', () =>
     await play(page, new Model(), ['rare', 'uncommon', 'popular']);
     await expect(tid(page, 'hole-result')).toHaveAttribute('data-timed', 'true');
     await expect(tid(page, 'result-timed-note')).toHaveCount(0);
-  });
-
-  test('untimed round: reveals still auto-dismiss at 6 s and the prompt then shows (no clock)', async ({ page }) => {
-    await teeOff(page, { clock: true, timer: false });
-    const m = new Model(false);
-    await stroke(page, m, 'rare', { keep: true });
-    await page.clock.runFor(REVEAL_MS);
-    await expect(tid(page, 'reveal-card')).toHaveCount(0);
-    await expectPrompt(page, m);
-    await page.clock.runFor(60_000);
-    await expect(tid(page, 'stroke-count')).toHaveAttribute('data-strokes', '1');
+    await expect(tid(page, 'result-percentile')).toHaveText('Better than 94% of players');
+    await expect(tid(page, 'result-unranked')).toHaveCount(0);
   });
 });
 
@@ -433,8 +426,13 @@ for (const motion of ['reduce', 'no-preference'] as const) {
       // Timeout → reveal → dismiss by typing.
       await stroke(page, m, 'timeout', { keep: true });
       await check('after a timeout');
+      // v4.1: a key inside the 300 ms guard lands in the input at once; the reveal goes when the guard ends.
       await page.keyboard.press('a');
+      await expect(tid(page, 'answer-input')).toHaveValue('a');
+      await check('typed inside the guard (reveal still up)');
+      await page.clock.runFor(REVEAL_GUARD_MS);
       await expect(tid(page, 'question-prompt')).toBeVisible();
+      await expect(tid(page, 'answer-input')).toHaveValue('a');
       await check('after typing dismiss');
       await page.keyboard.press('Backspace');
       // Finish quickly and Play again.
@@ -468,6 +466,7 @@ test('a hidden tab keeps the clock running (visibility emulated: headless Chromi
   await expect(tid(page, 'reveal-title')).toHaveText("Time's up");
   await expect(tid(page, 'stroke-count')).toHaveAttribute('data-strokes', '1');
   // Second case: timers throttled while hidden (time jumps without firing intermediate timers), then the tab returns.
+  await armed(page);
   await page.keyboard.press('Enter');
   await expectTimer(page, 'running', 20, null);
   await setHidden(true);
